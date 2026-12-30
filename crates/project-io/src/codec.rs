@@ -512,6 +512,24 @@ impl<'de> Deserialize<'de> for SectionLabelRecord {
     }
 }
 
+pub(crate) struct BeatTextRecord(pub(crate) BeatText);
+
+impl Serialize for BeatTextRecord {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for BeatTextRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)
+            .map_err(|_| de::Error::custom("invalid beat text"))?;
+        BeatText::new(&text)
+            .map(Self)
+            .map_err(|_| de::Error::custom("invalid beat text"))
+    }
+}
+
 impl MeasureRecord {
     fn into_measure(self) -> Result<Measure, Error> {
         let id = MeasureId::from_bytes(self.id.0)?;
@@ -986,6 +1004,12 @@ struct EventRecord {
         deserialize_with = "read_present"
     )]
     pick_stroke: Option<PickStrokeRecord>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_present"
+    )]
+    beat_text: Option<BeatTextRecord>,
 }
 
 impl EventRecord {
@@ -997,6 +1021,7 @@ impl EventRecord {
             notes: List::map_from(event.notes(), NoteRecord::from_note)?,
             tremolo_bar_vibrato: event.tremolo_bar_vibrato().map(VibratoRecord),
             pick_stroke: event.pick_stroke().map(PickStrokeRecord),
+            beat_text: event.beat_text().cloned().map(BeatTextRecord),
         })
     }
 
@@ -1011,7 +1036,8 @@ impl EventRecord {
         };
         Ok(event
             .with_tremolo_bar_vibrato(self.tremolo_bar_vibrato.map(|width| width.0))
-            .with_pick_stroke(self.pick_stroke.map(|stroke| stroke.0)))
+            .with_pick_stroke(self.pick_stroke.map(|stroke| stroke.0))
+            .with_beat_text(self.beat_text.map(|text| text.0)))
     }
 }
 
@@ -1456,6 +1482,145 @@ mod tests {
     use crate::fixture;
 
     #[test]
+    fn snapshot_beat_text_has_one_canonical_event_field() {
+        let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        let wire = std::str::from_utf8(&legacy.payload).unwrap();
+        let plain = r#""stop":[1,0],"written":null}]}"#;
+        assert!(wire.contains(plain) && !wire.contains("beat_text"));
+        let load =
+            |content: &str| Snapshot::load(content.as_bytes().to_vec(), digest(content.as_bytes()));
+        let add_fields = |fields: &str| {
+            let prefix = plain.strip_suffix('}').unwrap();
+            wire.replacen(plain, &format!("{prefix},{fields}}}"), 1)
+        };
+        assert_eq!(load(wire).unwrap().payload, legacy.payload);
+        for (fields, width, pick) in [
+            (r#""beat_text":"Léger & \"clair\"""#, None, None),
+            (
+                r#""tremolo_bar_vibrato":"wide","pick_stroke":"down","beat_text":"Léger & \"clair\"""#,
+                Some(FrettedVibrato::Wide),
+                Some(PickStroke::Down),
+            ),
+        ] {
+            let raw = add_fields(fields);
+            let restored = load(&raw).unwrap();
+            assert_eq!(restored.payload.as_ref(), raw.as_bytes());
+            let event =
+                &restored.project.score().unwrap().parts()[0].staves()[0].voices()[0].events()[0];
+            assert_eq!(event.id(), fixture::g1_event());
+            assert_eq!(event.beat_text().unwrap().as_str(), "Léger & \"clair\"");
+            assert_eq!(event.tremolo_bar_vibrato(), width);
+            assert_eq!(event.pick_stroke(), pick);
+        }
+
+        for fields in [
+            r#""beat_text":null"#,
+            r#""beat_text":true"#,
+            r#""beat_text":["Lightly"]"#,
+            r#""beat_text":{}"#,
+            r#""beat_text":"""#,
+            r#""beat_text":" Lightly""#,
+            r#""beat_text":"Lightly\u00a0""#,
+            r#""beat_text":"Lightly\n""#,
+            r#""beat_text":"Light\u202ely""#,
+            r#""beat_text":"Lightly<""#,
+            r#""beatText":"Lightly""#,
+            r#""beat_text":"Lightly","beat_text":"Gently""#,
+            r#""beat_text":"Lightly","beat_t\u0065xt":"Gently""#,
+        ] {
+            assert!(
+                matches!(load(&add_fields(fields)), Err(Error::Json(_))),
+                "{fields}"
+            );
+        }
+        let too_long = add_fields(&format!(r#""beat_text":"{}""#, "🎸".repeat(33)));
+        assert!(matches!(load(&too_long), Err(Error::Json(_))));
+        let at_limit = add_fields(&format!(r#""beat_text":"{}""#, "🎸".repeat(32)));
+        assert_eq!(
+            load(&at_limit).unwrap().payload.as_ref(),
+            at_limit.as_bytes()
+        );
+        let error = load(&add_fields(r#""beat_text":"private <label>""#))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("invalid beat text"));
+        assert!(!format!("{error:?}").contains("private <label>"));
+        for fields in [
+            r#""beat_text":"\u004cightly""#,
+            r#""beat_t\u0065xt":"Lightly""#,
+            r#""beat_text":"Lightly","pick_stroke":"up""#,
+        ] {
+            assert!(
+                matches!(
+                    load(&add_fields(fields)),
+                    Err(Error::Invalid("noncanonical snapshot"))
+                ),
+                "{fields}"
+            );
+        }
+
+        let misplaced = wire.replacen(
+            plain,
+            r#""stop":[1,0],"written":null,"beat_text":"Lightly"}]}"#,
+            1,
+        );
+        assert!(matches!(load(&misplaced), Err(Error::Json(_))));
+        for notes in [r#""notes":[]}"#, r#""stop":null,"written":null}]}"#] {
+            assert!(wire.contains(notes));
+            let prefix = notes.strip_suffix('}').unwrap();
+            let marked = wire.replacen(notes, &format!(r#"{prefix},"beat_text":"Lightly"}}"#), 1);
+            assert!(matches!(
+                load(&marked),
+                Err(Error::Structure(StructureError::InvalidBeatText(_)))
+            ));
+        }
+    }
+
+    #[test]
+    fn snapshot_beat_text_comparison_changes_only_the_written_event() {
+        use crate::{LineageId, SavedVersion, VersionId};
+
+        let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        let wire = std::str::from_utf8(&legacy.payload).unwrap();
+        let plain = r#""stop":[1,0],"written":null}]}"#;
+        assert!(wire.contains(plain));
+        let version = |text, generation| {
+            let prefix = plain.strip_suffix('}').unwrap();
+            let raw = wire
+                .replacen(plain, &format!(r#"{prefix},"beat_text":"{text}"}}"#), 1)
+                .into_bytes();
+            let digest = digest(&raw);
+            SavedVersion {
+                id: VersionId {
+                    lineage: LineageId([1; 16]),
+                    generation,
+                },
+                project: Snapshot::load(raw, digest).unwrap().project,
+                digest,
+            }
+        };
+
+        let diff = version("Léger", 1)
+            .diff(&version("Le\u{301}ger", 2))
+            .unwrap();
+        assert!(diff.score_changed);
+        assert!(diff.notes.is_empty() && diff.transitions.is_empty());
+        assert!(!diff.timeline_changed && !diff.media_changed && !diff.song_metadata_changed);
+        let [change] = diff.events.as_slice() else {
+            panic!("one changed event");
+        };
+        assert_eq!(change.id, fixture::g1_event());
+        for (facts, text) in [
+            (change.before.as_ref().unwrap(), "Léger"),
+            (change.after.as_ref().unwrap(), "Le\u{301}ger"),
+        ] {
+            assert_eq!(facts.beat_text.as_ref().unwrap().as_str(), text);
+            assert_eq!(facts.notes, [fixture::g1()]);
+            assert_eq!(facts.at, fixture::at(1, 0));
+        }
+    }
+
+    #[test]
     fn snapshot_pick_stroke_has_one_canonical_event_field() {
         let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
         let wire = std::str::from_utf8(&legacy.payload).unwrap();
@@ -1654,6 +1819,7 @@ mod tests {
                 notes: vec![content],
                 tremolo_bar_vibrato: None,
                 pick_stroke: None,
+                beat_text: None,
             })
             .collect();
         let request = |project: &Project, operation, commands| Request {
@@ -1774,6 +1940,7 @@ mod tests {
                 ))],
                 tremolo_bar_vibrato: None,
                 pick_stroke: None,
+                beat_text: None,
             })
             .collect();
         let Outcome::Edited { results, .. } = service

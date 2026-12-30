@@ -8,6 +8,10 @@ Missing first voices, additional voices and voice references reused across staff
 
 The [editable import profile](import-modern.md) and [host reconstruction checks](gp-track-qualification.md) govern approval. The review keeps its existing bounds and omitted count.
 
+## Beaming and beat instructions
+
+For a [supported GP7 grouping](gp-beaming.md), the review reports that the editor uses its own layout. A blank measure at the end keeps its place. An unsupported master field can still block that import. A [plain beat instruction](gp-beat-text.md) stays with its written attack. Text mixed with other unsupported fields cannot make the rest of the source editable.
+
 ## Pick direction
 
 A [qualifying GP7 score](gp-pick-stroke.md) opens with the written direction on each marked attack. The review explains how preview handles the two directions. A brush stroke, an ambiguous direction or a mark on a rest cannot qualify. A pick mark beside an unsupported field still leaves that field subject to review.

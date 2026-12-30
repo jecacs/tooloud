@@ -36,6 +36,7 @@ fn place(quarter_offset: i64, notes: Vec<NoteContent>) -> Edit {
         notes,
         tremolo_bar_vibrato: None,
         pick_stroke: None,
+        beat_text: None,
     }
 }
 

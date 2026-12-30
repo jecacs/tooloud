@@ -13,6 +13,18 @@ import { checkedWrittenEnd } from "./written-time.ts";
 
 const EARLIER_ARTICULATIONS = new Set(["dead", "staccato", "accent", "heavyAccent", "tenuto"]);
 
+/** Mirrors the core BeatText value. Count Unicode scalars and preserve their original spelling. */
+export function isBeatText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 64 &&
+    [...value].length <= 32 &&
+    !/^\p{White_Space}|\p{White_Space}$/u.test(value) &&
+    !/[<>\p{Cc}\p{Cs}\u2028-\u202e\u2066-\u2069]/u.test(value)
+  );
+}
+
 export function isSingleNoteArticulation(value: unknown): value is SingleNoteArticulation {
   return SINGLE_NOTE_ARTICULATIONS.some((kind) => kind === value);
 }
@@ -96,20 +108,24 @@ export function validScoreFrettedTechniques(score: unknown): boolean {
           if (!isRecord(voice) || !isList(voice.cells)) return false;
           for (const cell of voice.cells) {
             if (!isRecord(cell) || Object.hasOwn(cell, "harmonic")) return false;
+            const hasPickStroke = "pickStroke" in cell;
+            const hasBeatText = "beatText" in cell;
             if (
-              "pickStroke" in cell &&
-              (!Object.hasOwn(cell, "pickStroke") ||
-                !isPickStroke(cell.pickStroke) ||
+              (hasPickStroke || hasBeatText) &&
+              ((hasPickStroke && (!Object.hasOwn(cell, "pickStroke") || !isPickStroke(cell.pickStroke))) ||
+                (hasBeatText && (!Object.hasOwn(cell, "beatText") || !isBeatText(cell.beatText))) ||
                 cell.kind !== "notes" ||
                 part.instrument.kind !== "fretted" ||
                 !isList(cell.notes) ||
-                cell.notes.length === 0)
+                cell.notes.length === 0 ||
+                (hasBeatText && (!Object.hasOwn(cell, "event") || typeof cell.event !== "string" || !cell.event)))
             )
               return false;
             if (cell.kind === "rest" || cell.kind === "space") continue;
             if (cell.kind !== "notes" || !isList(cell.notes)) return false;
             for (const note of cell.notes) {
-              if (!isRecord(note) || "pickStroke" in note) return false;
+              if (!isRecord(note) || "pickStroke" in note || "beatText" in note) return false;
+              if (hasBeatText && !hasFrettedStop(note)) return false;
               const { articulation } = note;
               if (isSingleNoteArticulation(articulation)) {
                 if (!validMarkedTone(note, articulation, cell, part.instrument)) return false;
@@ -126,6 +142,20 @@ export function validScoreFrettedTechniques(score: unknown): boolean {
     }
   }
   return true;
+}
+
+function hasFrettedStop({ stop, percussion }: NoteView): boolean {
+  // An unplayable stop can carry a project diagnostic and still belongs to a fretted tone.
+  return (
+    isRecord(stop) &&
+    Number.isInteger(stop.string) &&
+    stop.string > 0 &&
+    stop.string <= 255 &&
+    Number.isInteger(stop.fret) &&
+    stop.fret >= 0 &&
+    stop.fret <= 255 &&
+    percussion === null
+  );
 }
 
 function validMarkedTone(

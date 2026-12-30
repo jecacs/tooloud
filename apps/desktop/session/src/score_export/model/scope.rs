@@ -390,7 +390,8 @@ fn check_part_counts(
 
 fn check_event_marks(event: &Event, location: Location, budget: &mut Budget) -> Result<(), Issue> {
     let marks = usize::from(event.tremolo_bar_vibrato().is_some())
-        + usize::from(event.pick_stroke().is_some());
+        + usize::from(event.pick_stroke().is_some())
+        + usize::from(event.beat_text().is_some());
     budget.marks(marks, location)?;
     for note in event.notes() {
         let NoteContent::Fretted(fretted) = note.content() else {

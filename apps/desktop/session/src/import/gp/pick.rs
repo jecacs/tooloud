@@ -66,7 +66,7 @@ fn disclosures_match<'a>(
         && routing_notice == midi_routing_omitted
 }
 
-fn supported_base(base: Base) -> bool {
+pub(super) fn supported_base(base: Base) -> bool {
     matches!(
         base,
         Base::Whole | Base::Half | Base::Quarter | Base::Eighth | Base::Sixteenth
@@ -259,7 +259,7 @@ struct Occurrence {
     tones: Vec<Tone>,
 }
 
-fn read_base<'de, D: Deserializer<'de>>(input: D) -> Result<Base, D::Error> {
+pub(super) fn read_base<'de, D: Deserializer<'de>>(input: D) -> Result<Base, D::Error> {
     Base::deserialize(String::deserialize(input)?.into_deserializer())
 }
 

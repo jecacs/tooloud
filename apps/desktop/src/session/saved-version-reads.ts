@@ -1,4 +1,5 @@
 import {
+  isBeatText,
   isBend,
   isPickStroke,
   isSingleNoteArticulation,
@@ -119,7 +120,7 @@ function pitch(value: unknown): value is Pitch {
 }
 
 function noteFacts(value: unknown): value is SavedNoteFacts {
-  if (!record(value) || !location(value)) return false;
+  if (!record(value) || "beatText" in value || !location(value)) return false;
   const hasBend = Object.hasOwn(value, "bend");
   const hasArticulation = Object.hasOwn(value, "articulation");
   const hasHarmonic = Object.hasOwn(value, "harmonic");
@@ -156,11 +157,13 @@ function noteFacts(value: unknown): value is SavedNoteFacts {
 
 function eventFacts(value: unknown): value is SavedEventFacts {
   if (!record(value) || !location(value) || !integer(value.noteCount, 0, 128)) return false;
-  const { pickStroke, tremoloBarVibrato } = value;
+  const { beatText, pickStroke, tremoloBarVibrato } = value;
+  const hasBeatText = Object.hasOwn(value, "beatText");
   const hasPickStroke = Object.hasOwn(value, "pickStroke");
   const hasBarVibrato = Object.hasOwn(value, "tremoloBarVibrato");
   return (
-    Object.keys(value).length === 7 + Number(hasPickStroke) + Number(hasBarVibrato) &&
+    Object.keys(value).length === 7 + Number(hasPickStroke) + Number(hasBarVibrato) + Number(hasBeatText) &&
+    (!("beatText" in value) || (hasBeatText && value.noteCount > 0 && isBeatText(beatText))) &&
     (!hasPickStroke || (value.noteCount > 0 && isPickStroke(pickStroke))) &&
     (!hasBarVibrato || (value.noteCount > 0 && (tremoloBarVibrato === "slight" || tremoloBarVibrato === "wide")))
   );

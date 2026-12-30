@@ -51,7 +51,21 @@ function layOut({ score, width, scale, voiceFocus }: LayoutRequest): Layout {
     if (ink) keepStaffDynamics(renderer.canvas, resources.mainGlyphColor, ink);
     const markerFont = resources.elementFonts.get(NotationElement.EffectMarker);
     if (markerFont && drawing.sectionLabels.size) {
-      fitSectionLabels(renderer.canvas, markerFont, resources.mainGlyphColor, drawing.sectionLabels, width, scale);
+      fitLiteralLabels(
+        renderer.canvas,
+        markerFont,
+        resources.mainGlyphColor,
+        drawing.sectionLabels,
+        scale,
+        10 * markerFont.size,
+        (width - PADDING) / scale,
+      );
+    }
+    const textFont = resources.elementFonts.get(NotationElement.EffectText);
+    if (textFont && drawing.beatLabels.size) {
+      // Leave space for the other attacks and bar signs when a side pane narrows the sheet.
+      const maxWidth = Math.min(20 * textFont.size, (width - 2 * PADDING) / (3 * scale));
+      fitLiteralLabels(renderer.canvas, textFont, resources.mainGlyphColor, drawing.beatLabels, scale, maxWidth);
     }
     const overhang = fitSystems(renderer, drawing, settings);
     reserveSignSpacing(renderer, drawing);
@@ -63,7 +77,7 @@ function layOut({ score, width, scale, voiceFocus }: LayoutRequest): Layout {
       if (piece.firstMasterBarIndex >= 0) systems.set(piece.firstMasterBarIndex, pieces.length);
       pieces.push({
         box: { x: piece.x, y: piece.y, width: piece.width, height: piece.height },
-        svg: withMusicFont(String(piece.renderResult), settings),
+        svg: withMusicFont(String(piece.renderResult), settings, drawing.beatLabels.size > 0),
       });
     });
     renderer.renderFinished.on((result) => {
@@ -109,17 +123,16 @@ function keepStaffDynamics(canvas: platform.ICanvas, main: model.Color, { shared
   };
 }
 
-/** Restore each marker's literal label before measuring or drawing with alphaTab. */
-function fitSectionLabels(
+/** Restore each generated ID's literal label when alphaTab measures or escapes its text. */
+function fitLiteralLabels(
   canvas: platform.ICanvas,
   font: model.Font,
   main: model.Color,
   labels: ReadonlyMap<string, string>,
-  pageWidth: number,
   scale: number,
+  maxWidth: number,
+  pageRight?: number,
 ): void {
-  const maxWidth = 10 * font.size;
-  const pageRight = (pageWidth - PADDING) / scale;
   const context = globalThis.document?.createElement("canvas").getContext("2d");
   if (context) context.font = font.toCssString(scale);
   const measure = canvas.measureText.bind(canvas);
@@ -143,18 +156,21 @@ function fitSectionLabels(
 
   canvas.measureText = (text) => {
     if (canvas.font !== font) return measure(text);
-    const label = labels.get(text) ?? text;
-    const { height } = measure(label);
+    const label = labels.get(text);
+    if (label === undefined && pageRight === undefined) return measure(text);
+    const visible = fit(label ?? text, maxWidth);
+    const { height } = measure(label ?? text);
     // Give the effect band the width of the ink for collision and attribution placement.
-    return { width: widthOf(fit(label, maxWidth)), height };
+    return { width: widthOf(visible), height };
   };
   canvas.fillText = (text, x, y) => {
     if (canvas.font !== font) return print(text, x, y);
     const label = labels.get(text);
-    const visible = fit(label ?? text, Math.min(maxWidth, pageRight - x));
+    if (label === undefined && pageRight === undefined) return print(text, x, y);
+    const visible = fit(label ?? text, pageRight === undefined ? maxWidth : Math.min(maxWidth, pageRight - x));
     if (label === undefined || !visible) return print(visible, x, y);
 
-    // At this point text is a generated marker ID. The label stays in escaped SVG text.
+    // At this point text is a generated ID. The label stays in escaped SVG text.
     canvas.beginGroup(text);
     const { color } = canvas;
     try {
@@ -285,10 +301,11 @@ function keepCreditOnPage({ allStaves }: System, overhang: number): void {
  * alphaTab expects the page to style its music glyphs by a class. Here every
  * piece brings its own style, so it looks the same in any page with the font.
  */
-function withMusicFont(svg: string, settings: Settings): string {
+function withMusicFont(svg: string, settings: Settings, beatLabels: boolean): string {
   const { musicFontSize } = settings.display.resources.engravingSettings;
   const style = `display:block;overflow:visible;font-family:${MUSIC_FONT};font-size:${musicFontSize}px`;
-  return svg.replace('class="at-surface-svg"', `style="${style}"`);
+  const piece = svg.replace('class="at-surface-svg"', `style="${style}"`);
+  return beatLabels ? piece.replace(/(<g class="tl-beat-text-\d+")>/g, '$1 style="white-space:pre">') : piece;
 }
 
 /** The empty margin of the page in CSS pixels. */

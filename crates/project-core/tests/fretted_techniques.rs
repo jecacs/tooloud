@@ -410,6 +410,7 @@ fn tremolo_length_is_strict_for_raw_tones_placed_chords_and_duration_edits() {
             notes: vec![plain.content(), picking.content()],
             tremolo_bar_vibrato: None,
             pick_stroke: None,
+            beat_text: None,
         };
         let watermark = session.service.snapshot().identity_watermark();
         assert_eq!(
@@ -829,6 +830,7 @@ fn marked_copy_and_placed_paste_preserve_marks_with_distinct_note_identities() {
         notes: vec![harmonic.content(), ghost.content()],
         tremolo_bar_vibrato: None,
         pick_stroke: None,
+        beat_text: None,
     };
     let short = electric(&[64, 59], 21, 0);
     let mut destination = Session::open(song(short, vec![]).unwrap());

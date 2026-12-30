@@ -589,7 +589,7 @@ pub use proposal::{
 pub use rational::Rational;
 pub use scope::{Target, WorkScope};
 pub use score::{
-    Clef, ClefChange, Dynamic, DynamicMark, Event, FrettedArticulation, FrettedNote,
+    BeatText, Clef, ClefChange, Dynamic, DynamicMark, Event, FrettedArticulation, FrettedNote,
     FrettedVibrato, GraceEvent, GraceKind, KeyChange, Note, NoteContent, Part, PercussionNote,
     PickStroke, PitchedNote, Score, Staff, Tie, Voice, VoiceNumber, VoiceSlot,
 };

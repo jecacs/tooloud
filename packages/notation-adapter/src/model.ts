@@ -47,6 +47,8 @@ export interface Drawing {
   readonly rows: FretRows;
   /** Literal one-line labels keyed by the generated marker IDs of this window. */
   readonly sectionLabels: ReadonlyMap<string, string>;
+  /** Literal instructions keyed by generated attack labels for this drawing. */
+  readonly beatLabels: ReadonlyMap<string, string>;
   readonly endings: ReadonlyMap<model.MasterBar, EndingBar>;
 }
 
@@ -104,6 +106,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: Voic
   const notes = new Map<model.Note, { view: NoteView; event: string }>();
   const rows = new FretRows();
   const sectionLabels = new Map<string, string>();
+  const instructions: { beat: model.Beat; text: string }[] = [];
   const score = new model.Score();
   quiet(score.stylesheet);
 
@@ -156,6 +159,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: Voic
           const built = voiceView.cells.map((cell) => {
             const beat = buildBeat(cell, part.instrument, notes);
             voice.addBeat(beat);
+            if (cell.kind === "notes" && cell.beatText) instructions.push({ beat, text: cell.beatText });
             if (dynamics && !beat.isRest) {
               const voiceLevel = voiceDynamics?.get(cell.onset);
               const level = voiceLevel ?? staffDynamics?.get(cell.onset);
@@ -206,6 +210,12 @@ export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: Voic
     }
   }
   score.finish(settings);
+  const beatLabels = new Map<string, string>();
+  for (const [index, { beat, text }] of instructions.entries()) {
+    // Beat finishing interprets some strings as technique instructions. Only the renderer gets a label ID.
+    beat.text = `tl-beat-text-${index}`;
+    beatLabels.set(beat.text, text);
+  }
   if (ink) {
     const main = settings.display.resources.mainGlyphColor;
     for (const [bar, drawn] of bars) {
@@ -214,7 +224,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: Voic
   }
   keepLetRingOnNotes(bars.keys());
   keepNotesOnTheBeat(bars.values());
-  return { score, barCount, bars, notes, rows, sectionLabels, endings };
+  return { score, barCount, bars, notes, rows, sectionLabels, beatLabels, endings };
 }
 
 function preserveSharedInk(drawn: DrawnBar, isMultiVoice: boolean, active: number, main: model.Color): void {

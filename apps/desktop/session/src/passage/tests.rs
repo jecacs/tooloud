@@ -1442,6 +1442,7 @@ fn chord_and_new_identity_limits_are_checked_before_capture() {
                 notes,
                 tremolo_bar_vibrato: None,
                 pick_stroke: None,
+                beat_text: None,
             }
         })
         .collect();

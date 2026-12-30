@@ -553,6 +553,7 @@ mod tests {
     #[test]
     fn unsupported_note_flags_do_not_guess_a_technique() {
         let beat = Beat {
+            beat_text: None,
             empty: false,
             base: 4,
             dots: 0,

@@ -304,6 +304,10 @@ impl Candidate {
                     .written_pick_stroke
                     .as_ref()
                     .is_none_or(|proof| proof.matches_container(bytes))
+                && qualification
+                    .written_beat_text
+                    .as_ref()
+                    .is_none_or(|proof| proof.matches_container(bytes))
         })
     }
 
@@ -323,6 +327,27 @@ impl Candidate {
             .as_ref()
             .is_some_and(build::ScoreData::has_pick_stroke);
         claims == usize::from(proof) && proof == has_pick && (!proof || self.report.editable)
+    }
+
+    fn beat_text_envelope(&self) -> (bool, bool) {
+        let proof = self
+            .gp_qualification
+            .as_ref()
+            .is_some_and(|proof| proof.written_beat_text.is_some());
+        let claims = self
+            .report
+            .capabilities
+            .iter()
+            .filter(|name| *name == gp::annotations::CAPABILITY)
+            .count();
+        let text = self
+            .score
+            .as_ref()
+            .is_some_and(build::ScoreData::has_beat_text);
+        (
+            proof || text || claims != 0,
+            claims == usize::from(proof) && proof == text && (!proof || self.report.editable),
+        )
     }
 
     fn bend_envelope_is_consistent(&self) -> bool {
@@ -402,6 +427,7 @@ impl Candidate {
     pub fn prepare(mut self) -> Prepared {
         use gp::{bends, transitions, vibrato};
         let combined = self.has_combined_gp_techniques();
+        let (has_beat_text, text_consistent) = self.beat_text_envelope();
         let worker_preview = if self.report.has_worker_preview(transitions::NOTICE) {
             Some(transitions::proof_issue(None))
         } else if self.report.has_worker_preview(vibrato::NOTICE) {
@@ -419,6 +445,9 @@ impl Candidate {
                 "invalidCandidate",
                 "The worker returned an invalid score envelope.",
             );
+        } else if !text_consistent {
+            let issue = gp::annotations::proof_issue(None);
+            self = Self::failure(self.report.source, issue.code, issue.message);
         } else if !self.pick_envelope_is_consistent() {
             let issue = gp::pick::proof_issue(None);
             self = Self::failure(self.report.source, issue.code, issue.message);
@@ -449,11 +478,12 @@ impl Candidate {
         if !self.report.editable {
             self.report.capabilities.retain(|name| {
                 name != gp::pick::CAPABILITY
+                    && name != gp::annotations::CAPABILITY
                     && name != bends::CAPABILITY
                     && !(combined
                         && matches!(name.as_str(), transitions::CAPABILITY | vibrato::CAPABILITY))
             });
-            if combined {
+            if combined || has_beat_text {
                 project = None;
                 associations.clear();
             }

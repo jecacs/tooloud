@@ -111,6 +111,7 @@ fn place(
         notes,
         tremolo_bar_vibrato: None,
         pick_stroke: None,
+        beat_text: None,
     }
 }
 
@@ -877,6 +878,7 @@ fn invalid_overlap_voice_offsets_and_note_counts_make_no_edit() {
                 notes: vec![],
                 tremolo_bar_vibrato: None,
                 pick_stroke: None,
+                beat_text: None,
             },
             Rejection::UnknownVoice(missing),
         ),

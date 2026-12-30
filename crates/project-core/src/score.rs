@@ -16,10 +16,12 @@
 //! identity, an instrument-note mismatch or an event that overflows its
 //! measure, are checked when the project is built.
 
+use std::fmt;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
 use crate::media::bounded;
+use crate::project::valid_single_line;
 use crate::{
     EventId, Fingering, FrettedBend, FrettedTransition, GraceEventId, InstrumentAssignment,
     KeySignature, LocalOffset, MeasureId, MeasurePosition, NoteId, OrdinaryLength, PartId,
@@ -988,6 +990,41 @@ impl Voice {
     }
 }
 
+/// A nonempty plain-text instruction on one written fretted event.
+#[derive(Clone, Eq, PartialEq)]
+pub struct BeatText(Arc<str>);
+
+impl BeatText {
+    /// The greatest number of Unicode scalar values in one instruction.
+    pub const MAX_SCALARS: usize = 32;
+
+    /// Preserves the supplied text after validating it as one line.
+    ///
+    /// Returns [`ValueError::InvalidBeatText`] for empty or oversized text,
+    /// surrounding whitespace, control characters, line and paragraph
+    /// separators, directional embeddings, overrides and isolates, or angle brackets.
+    pub fn new(text: &str) -> Result<Self, ValueError> {
+        if text.is_empty()
+            || !valid_single_line(text, Self::MAX_SCALARS)
+            || text.contains(['<', '>'])
+        {
+            return Err(ValueError::InvalidBeatText);
+        }
+        Ok(Self(text.into()))
+    }
+
+    /// Returns the original text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for BeatText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("BeatText").finish_non_exhaustive()
+    }
+}
+
 /// A rhythmic event: an onset in a measure, a written value and its notes.
 ///
 /// The event identity is separate from the note identities. An ordinary note
@@ -1003,6 +1040,7 @@ pub struct Event {
     notes: Arc<[Note]>,
     tremolo_bar_vibrato: Option<FrettedVibrato>,
     pick_stroke: Option<PickStroke>,
+    beat_text: Option<BeatText>,
 }
 
 impl Event {
@@ -1088,6 +1126,7 @@ impl Event {
             notes,
             tremolo_bar_vibrato: None,
             pick_stroke: None,
+            beat_text: None,
         })
     }
 
@@ -1150,10 +1189,23 @@ impl Event {
         self
     }
 
+    /// Returns the plain-text instruction on this event, if present.
+    pub fn beat_text(&self) -> Option<&BeatText> {
+        self.beat_text.as_ref()
+    }
+
+    /// Assigns or clears the beat text for score assembly.
+    /// The project checks that a marked event has fretted notes on a fretted instrument.
+    pub fn with_beat_text(mut self, beat_text: Option<BeatText>) -> Self {
+        self.beat_text = beat_text;
+        self
+    }
+
     /// Retains event-level marks when reconstructing an event.
     pub(crate) fn with_marks_from(self, source: &Self) -> Self {
         self.with_tremolo_bar_vibrato(source.tremolo_bar_vibrato)
             .with_pick_stroke(source.pick_stroke)
+            .with_beat_text(source.beat_text.clone())
     }
 
     pub(crate) fn is_fretted_chord(&self) -> bool {
@@ -1243,7 +1295,7 @@ fn is_fretted_chord(mut notes: impl ExactSizeIterator<Item = NoteContent>) -> bo
     notes.len() > 0 && notes.all(|note| matches!(note, NoteContent::Fretted(_)))
 }
 
-pub(crate) fn supports_pick_stroke(
+pub(crate) fn is_fretted_event(
     instrument: &InstrumentAssignment,
     notes: impl ExactSizeIterator<Item = NoteContent>,
 ) -> bool {

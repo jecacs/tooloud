@@ -152,6 +152,7 @@ fn place(
         notes,
         tremolo_bar_vibrato,
         pick_stroke: None,
+        beat_text: None,
     }
 }
 

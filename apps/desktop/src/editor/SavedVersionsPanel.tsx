@@ -36,6 +36,7 @@ function describe(
   ];
   if ("noteCount" in facts) {
     lines.push(facts.noteCount === 0 ? "Rest" : `${facts.noteCount} ${facts.noteCount === 1 ? "note" : "notes"}`);
+    if (facts.beatText) lines.push(`Beat text · ${facts.beatText}`);
     if (showPickStroke && facts.noteCount > 0) {
       lines.push(facts.pickStroke ? PICK_STROKES[facts.pickStroke] : "No pick stroke");
     }

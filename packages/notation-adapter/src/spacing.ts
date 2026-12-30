@@ -2,6 +2,7 @@ import { type model, NotationElement, type rendering } from "@coderline/alphatab
 import type { Drawing } from "./model.ts";
 
 export const BEND_COLUMN = 52;
+const BEAT_LABEL_GAP = 4;
 
 /** The pinned alphaTab page layout measures shared staff/TAB beat springs before wrapping. */
 interface PageLayout {
@@ -19,11 +20,12 @@ interface PageLayout {
   };
 }
 
-/** Leave room for bends and for repeat counts that alphaTab paints back into the last beat. */
+/** Keep authored signs clear when alphaTab justifies the measured bars. */
 export function reserveSignSpacing(renderer: rendering.ScoreRenderer, drawing: Drawing): void {
   const bends = bendColumns(drawing);
   const counts = countWidths(renderer, drawing.score.masterBars);
-  if (bends.size === 0 && counts.size === 0) return;
+  const labels = beatLabelWidths(renderer, drawing);
+  if (bends.size === 0 && counts.size === 0 && labels.size === 0) return;
 
   const { layout } = renderer as unknown as { readonly layout: PageLayout };
   const create = layout.createEmptyStaffSystem;
@@ -35,11 +37,16 @@ export function reserveSignSpacing(renderer: rendering.ScoreRenderer, drawing: D
       const bar = args[1];
       const onsets = bends.get(bar);
       const countRoom = counts.get(bar);
-      if (!onsets && countRoom === undefined) return measured;
+      const labelRoom = labels.get(bar);
+      if (!onsets && countRoom === undefined && !labelRoom) return measured;
       const info = measured.layoutingInfo;
       for (const [onset, count] of onsets ?? []) {
         const spring = info.springs.get(onset);
         if (spring) spring.postSpringWidth += count * BEND_COLUMN;
+      }
+      for (const [onset, width] of labelRoom ?? []) {
+        const spring = info.springs.get(onset);
+        if (spring) spring.postSpringWidth = Math.max(spring.postSpringWidth, width);
       }
       if (countRoom !== undefined) {
         let last = -Infinity;
@@ -52,6 +59,38 @@ export function reserveSignSpacing(renderer: rendering.ScoreRenderer, drawing: D
     };
     return system;
   };
+}
+
+function beatLabelWidths(
+  { canvas, settings }: rendering.ScoreRenderer,
+  { bars, beatLabels }: Drawing,
+): ReadonlyMap<number, ReadonlyMap<number, number>> {
+  const byBar = new Map<number, Map<number, number>>();
+  const font = settings.display.resources.elementFonts.get(NotationElement.EffectText);
+  if (!beatLabels.size || !canvas || !font || !settings.notation.isNotationElementVisible(NotationElement.EffectText))
+    return byBar;
+  const previous = canvas.font;
+  canvas.font = font;
+  try {
+    for (const [bar, { beats }] of bars) {
+      for (const voice of beats) {
+        for (const beat of voice) {
+          const { text } = beat;
+          if (!text || !beatLabels.has(text)) continue;
+          // AlphaTab's overlay rods constrain natural spacing. The minimum spring width
+          // also needs the fitted ink so final justification can't squeeze two labels together.
+          const width = Math.ceil(canvas.measureText(text).width) + BEAT_LABEL_GAP;
+          const columns = byBar.get(bar.index) ?? new Map<number, number>();
+          const onset = beat.absoluteDisplayStart;
+          columns.set(onset, Math.max(columns.get(onset) ?? 0, width));
+          byBar.set(bar.index, columns);
+        }
+      }
+    }
+  } finally {
+    canvas.font = previous;
+  }
+  return byBar;
 }
 
 function bendColumns({ notes }: Drawing): ReadonlyMap<number, ReadonlyMap<number, number>> {

@@ -266,6 +266,13 @@ impl<'a> Source<'a> {
                             location,
                         )?;
                     }
+                    if event.beat_text().is_some() {
+                        blockers.add(
+                            "beatText",
+                            "This export cannot reproduce beat text. Export a version without beat text.",
+                            location,
+                        )?;
+                    }
                     for note in event.notes() {
                         let description = descriptions
                             .next()

@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use librecompose_project_core::{
-    KeySignature, Rational, SpelledPitch, TimeSignature, Tuning, WrittenValue,
+    BeatText, KeySignature, Rational, SpelledPitch, TimeSignature, Tuning, WrittenValue,
 };
 use serde::{Deserialize, Deserializer, de::Error};
 
@@ -44,9 +44,9 @@ pub(super) struct Bar {
     pub(super) beats: Vec<Beat>,
     #[serde(default)]
     pub(super) second_voice: Option<Vec<Beat>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     pub(super) beaming_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     pub(super) beaming: Option<(u8, Vec<u8>)>,
 }
 
@@ -66,6 +66,22 @@ pub(super) struct Beat {
     pub(super) vibrato: Option<VibratoEvidence>,
     #[serde(default, deserialize_with = "present_pick")]
     pub(super) pick: Option<u8>,
+    #[serde(default, rename = "beatText", deserialize_with = "present_beat_text")]
+    pub(super) beat_text: Option<String>,
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
+fn present_beat_text<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(input)?;
+    if !value.is_empty() && BeatText::new(&value).is_err() {
+        return Err(D::Error::custom("invalid GP beat text evidence"));
+    }
+    Ok(Some(value))
 }
 
 fn present_pick<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u8>, D::Error> {
@@ -136,6 +152,8 @@ pub(super) struct Options {
     pub written_transitions: bool,
     pub written_bends: bool,
     pub written_pick_stroke: bool,
+    pub padded_beaming: bool,
+    pub written_beat_text: bool,
 }
 
 impl From<MarkProjection> for Options {
@@ -147,6 +165,8 @@ impl From<MarkProjection> for Options {
             written_transitions: false,
             written_bends: false,
             written_pick_stroke: false,
+            padded_beaming: false,
+            written_beat_text: false,
         }
     }
 }
@@ -238,6 +258,14 @@ pub(super) fn score_xml(
         return Err(disagrees());
     }
     let paired = source.is_some_and(super::has_pair);
+    if (options.written_beat_text || options.padded_beaming)
+        && (paired
+            || scores.len() != 1
+            || source.is_none()
+            || options.written_beat_text && options.padded_beaming)
+    {
+        return Err(disagrees());
+    }
     let mut xml = String::from("<score-partwise version=\"4.0\"><part-list>");
     for part in 1..=scores.len() {
         let _ = write!(xml, "<score-part id=\"guitar-{part}\"><part-name>Guitar");
@@ -313,7 +341,38 @@ pub(super) fn score_xml(
                     ..location
                 }));
             }
-            if let Some(raw) = source_bar.filter(|_| paired) {
+            if bar
+                .beats
+                .iter()
+                .chain(bar.second_voice.iter().flatten())
+                .any(|beat| {
+                    options.written_beat_text != beat.beat_text.is_some()
+                        // Check the placeholder before measure drops it from the written grid.
+                        || options.padded_beaming
+                            && (beat.pick.is_some()
+                                || beat.vibrato.is_some()
+                                || beat.dynamic.is_some()
+                                || beat.ticks.is_some())
+                })
+                || options.written_beat_text && bar.empty_placeholder
+            {
+                return Err(disagrees().at(location));
+            }
+            if let Some(raw) = source_bar.filter(|_| paired || options.padded_beaming) {
+                let beaming_issue = || {
+                    problem(
+                        if paired {
+                            "gpPairReaderBeaming"
+                        } else {
+                            "gpReaderBeaming"
+                        },
+                        "The GP reader changed the checked beaming rule.",
+                    )
+                    .at(location)
+                };
+                if options.padded_beaming && raw.beaming.is_none() {
+                    return Err(beaming_issue());
+                }
                 if let Some((base, groups)) = &raw.beaming {
                     active_beaming = raw.beaming.as_ref();
                     let group_id = groups
@@ -327,12 +386,10 @@ pub(super) fn score_xml(
                     ));
                 }
                 if bar.beaming.as_ref() != active_beaming || bar.beaming_id != active_beaming_id {
-                    return Err(problem(
-                        "gpPairReaderBeaming",
-                        "The GP reader changed the checked beaming rule.",
-                    )
-                    .at(location));
+                    return Err(beaming_issue());
                 }
+            } else if bar.beaming.is_some() || bar.beaming_id.is_some() {
+                return Err(disagrees().at(location));
             }
             let source = source_bar.map(|bar| SourceMeasure { bar, paired });
             let (children, length) = measure(
@@ -402,6 +459,8 @@ fn measure(
         written_transitions,
         written_bends,
         written_pick_stroke,
+        padded_beaming,
+        written_beat_text,
     } = options;
     let paired = source.as_ref().is_some_and(|source| source.paired);
     let source = source.map(|source| source.bar);
@@ -422,6 +481,9 @@ fn measure(
     } else {
         &bar.beats[..]
     };
+    if padded_beaming && bar.empty_placeholder != source.is_some_and(|source| source.blank) {
+        return Err(disagrees());
+    }
     if source.is_some_and(|source| {
         source.meter != bar.meter
             || source.key != bar.key
@@ -629,6 +691,7 @@ fn measure(
             let backup = units(length, divisions)?;
             let _ = write!(xml, "<backup><duration>{backup}</duration></backup>");
         }
+        let mut onset = Rational::ZERO;
         for (beat_index, (beat, (value, name))) in beats.iter().zip(values).enumerate() {
             let beat_ordinal = beat_index as u32 + 1;
             let location = Location {
@@ -656,6 +719,31 @@ fn measure(
                 })
             {
                 return Err(disagrees().at(location));
+            }
+            if (written_beat_text || padded_beaming)
+                && (beat.dynamic.is_some()
+                    || beat
+                        .notes
+                        .iter()
+                        .any(|note| note.transition.is_some() || note.accidental > 6))
+            {
+                return Err(disagrees().at(location));
+            }
+            if written_beat_text {
+                let expected = raw
+                    .and_then(|beat| beat.beat_text.as_ref())
+                    .map_or("", BeatText::as_str);
+                let length = value.length().value();
+                let start = super::pair::ticks(onset).ok_or_else(|| disagrees().at(location))?;
+                let duration =
+                    super::pair::ticks(length).ok_or_else(|| disagrees().at(location))?;
+                if beat.beat_text.as_deref() != Some(expected)
+                    || !expected.is_empty() && beat.notes.len() != 1
+                    || beat.ticks != Some([start, duration, start, duration])
+                {
+                    return Err(disagrees().at(location));
+                }
+                onset = onset.checked_add(length).ok_or_else(duration_limit)?;
             }
             if !has_second && let Some(dynamic) = raw.and_then(|raw| raw.dynamic) {
                 children.push(Child {
@@ -702,7 +790,9 @@ fn measure(
                 || written_vibrato
                 || written_transitions
                 || written_bends
-                || written_pick_stroke;
+                || written_pick_stroke
+                || padded_beaming
+                || written_beat_text;
             let mut source_by_string = [None; GpElectricSetup::MAX_STRINGS];
             if by_string && let Some(raw) = raw {
                 for tone in &raw.notes {
@@ -1119,6 +1209,7 @@ mod tests {
             dynamic: None,
             vibrato: None,
             pick: None,
+            beat_text: None,
             notes,
         }
     }
@@ -1149,6 +1240,38 @@ mod tests {
             "0,\"pick\":1",
         ] {
             assert!(decode(&format!(r#","pick":{value}"#)).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn beat_text_reader_field_distinguishes_omission_from_explicit_empty() {
+        let decode = |field: &str| {
+            serde_json::from_str::<Beat>(&format!(
+                r#"{{"empty":false,"base":4,"dots":0,"tuplet":null,"notes":[]{field}}}"#
+            ))
+        };
+        assert_eq!(decode("").unwrap().beat_text, None);
+        assert_eq!(
+            decode(r#","beatText":"""#).unwrap().beat_text.as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            decode(r#","beatText":"grad""#)
+                .unwrap()
+                .beat_text
+                .as_deref(),
+            Some("grad")
+        );
+        for field in [
+            r#","beatText":null"#,
+            r#","beatText":1"#,
+            r#","beatText":{}"#,
+            r#","beatText":"a","beatText":"""#,
+            r#","beatText":"<b>""#,
+            r#","beatText":" a""#,
+            r#","beatText":"a\u202eb""#,
+        ] {
+            assert!(decode(field).is_err(), "{field}");
         }
     }
 

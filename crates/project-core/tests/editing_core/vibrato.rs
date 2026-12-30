@@ -241,6 +241,7 @@ fn vibrato_validates_assembled_and_placed_content() {
         notes: vec![NoteContent::Fretted(note)],
         tremolo_bar_vibrato: None,
         pick_stroke: None,
+        beat_text: None,
     };
     let start = passage();
     let mut service = open(&start);
@@ -500,6 +501,7 @@ fn vibrato_survives_fretted_edits_copying_and_sibling_deletion() {
                 notes: source_notes.clone(),
                 tremolo_bar_vibrato: None,
                 pick_stroke: None,
+                beat_text: None,
             },
         ],
     )

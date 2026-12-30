@@ -94,6 +94,7 @@ export function inspectorFacts(state: EditorState) {
     rhythm: rhythm(currentValue(state)),
     content: note ? "Selected note" : CELL_CONTENT[cell.kind],
     note,
+    beatText: note && cell.kind === "notes" ? cell.beatText : undefined,
     pickStroke: note && cell.kind === "notes" ? cell.pickStroke : undefined,
     tremoloBarVibrato: note && cell.kind === "notes" ? cell.tremoloBarVibrato : undefined,
     caretPitch: pitch && pitchText(pitch),
@@ -216,7 +217,7 @@ function Track({
   readonly setupControls?: ReactNode;
   readonly trackActions?: ReactNode;
 }) {
-  const { note, pickStroke, tuning, tremoloBarVibrato } = facts;
+  const { beatText, note, pickStroke, tuning, tremoloBarVibrato } = facts;
   const mark = markedTechnique(note);
   const technique = note?.vibrato ? VIBRATO[note.vibrato] : mark && TECHNIQUES[mark];
   const harmonic = note?.harmonic;
@@ -296,6 +297,11 @@ function Track({
           )}
           {note?.transitionTo && <Fact label="Preview to next">{TRANSITION_PREVIEW[note.transitionTo.kind]}</Fact>}
           {pickStroke && <Fact label="Pick stroke">{PICK_STROKES[pickStroke]}</Fact>}
+          {beatText && (
+            <Fact label="Beat text">
+              <span className="beat-text">{beatText}</span>
+            </Fact>
+          )}
           {tremoloBarVibrato && <Fact label="Tremolo-bar vibrato">{TREMOLO_BAR_VIBRATO[tremoloBarVibrato]}</Fact>}
           {(note?.bend || note?.vibrato || tremoloBarVibrato) && <Fact label="Preview pitch">{previewPitch}</Fact>}
           <Fact label="Rhythm">{facts.rhythm}</Fact>

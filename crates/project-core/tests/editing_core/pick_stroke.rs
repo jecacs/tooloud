@@ -183,6 +183,7 @@ fn marked_placement_checks_the_target_and_rolls_back_the_batch() {
         notes,
         tremolo_bar_vibrato,
         pick_stroke: Some(Down),
+        beat_text: None,
     };
     let mut service = open(&start);
     for (voice, notes) in [

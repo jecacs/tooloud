@@ -2,9 +2,9 @@
 
 use librecompose_desktop_session::Host;
 use librecompose_project_core::{
-    Capo, InstrumentAssignment, Measure, MeasureId, Media, OperationId, Part, PartId, Project,
-    ProjectId, SampleRate, Score, Source, SourceId, Staff, StaffId, TimeSignature, Timeline, Track,
-    TrackId, Voice, VoiceNumber,
+    BeatText, Capo, InstrumentAssignment, Measure, MeasureId, Media, OperationId, Part, PartId,
+    Project, ProjectId, SampleRate, Score, Source, SourceId, Staff, StaffId, TimeSignature,
+    Timeline, Track, TrackId, Voice, VoiceNumber,
 };
 use librecompose_project_io::{Effect, Original, SaveStart, Writer};
 use serde_json::{Value as Json, json};
@@ -100,16 +100,17 @@ fn project(page: &Json, mut action: Json) -> Json {
     action
 }
 
+fn submit_request(page: &Json, id: u128, action: Json) -> Json {
+    json!({
+        "call":"submit",
+        "intent":{"session":page["score"]["session"],"expected":page["score"]["revision"],
+                  "operation":operation(id),"action":action},
+        "page":page_request()
+    })
+}
+
 fn submit(host: &mut Host, page: &Json, id: u128, action: Json) -> Json {
-    let result = ok(
-        host,
-        json!({
-            "call":"submit",
-            "intent":{"session":page["score"]["session"],"expected":page["score"]["revision"],
-                      "operation":operation(id),"action":action},
-            "page":page_request()
-        }),
-    );
+    let result = ok(host, submit_request(page, id, action));
     assert_eq!(result["reply"]["result"], "done", "{result}");
     result["page"].clone()
 }
@@ -511,6 +512,15 @@ fn direct_save(writer: &mut Writer, number: u128) -> Json {
 }
 
 fn pick_exercise(library: &Library, slot: &str, marked: bool) -> Json {
+    save_attack_exercise(library, slot, marked, [None, None])
+}
+
+fn save_attack_exercise(
+    library: &Library,
+    slot: &str,
+    picking: bool,
+    [first_text, second_text]: [Option<BeatText>; 2],
+) -> Json {
     use librecompose_project_core::{
         Alteration, Event, EventId, Fingering, Fret, LocalOffset, MeasurePosition, Note, NoteId,
         NoteValue, PickStroke, Rational, SpelledPitch, Step, StringNumber, WrittenValue,
@@ -539,7 +549,8 @@ fn pick_exercise(library: &Library, slot: &str, marked: bool) -> Json {
             [tone(1, 1, Step::E, 4), tone(2, 2, Step::B, 3)],
         )
         .unwrap()
-        .with_pick_stroke(marked.then_some(PickStroke::Down)),
+        .with_pick_stroke(picking.then_some(PickStroke::Down))
+        .with_beat_text(first_text),
         Event::new(
             EventId::new(2).unwrap(),
             at(1),
@@ -547,7 +558,8 @@ fn pick_exercise(library: &Library, slot: &str, marked: bool) -> Json {
             tone(3, 1, Step::E, 4),
         )
         .unwrap()
-        .with_pick_stroke(marked.then_some(PickStroke::Up)),
+        .with_pick_stroke(picking.then_some(PickStroke::Up))
+        .with_beat_text(second_text),
         Event::new(
             EventId::new(3).unwrap(),
             at(2),
@@ -582,7 +594,7 @@ fn pick_exercise(library: &Library, slot: &str, marked: bool) -> Json {
     version
 }
 
-fn pick_cells(page: &Json, bar: usize) -> &[Json] {
+fn attack_cells(page: &Json, bar: usize) -> &[Json] {
     page["score"]["parts"][0]["staves"][0]["bars"][bar]["voices"][0]["cells"]
         .as_array()
         .unwrap()
@@ -611,17 +623,17 @@ fn pick_strokes_keep_their_owning_attack_in_the_session_page() {
     let mut host = library.host();
     let launcher = example(&mut host, 1);
     let opened = open_slot(&mut host, &launcher, "1")["page"].clone();
-    assert_pick_cells(pick_cells(&opened, 0));
+    assert_pick_cells(attack_cells(&opened, 0));
     assert_eq!(
         opened["stops"][0]["event"],
-        pick_cells(&opened, 0)[0]["event"]
+        attack_cells(&opened, 0)[0]["event"]
     );
 
     let duplicated = submit(&mut host, &opened, 100, bar_action("duplicate", &opened));
-    let source = pick_cells(&duplicated, 0);
-    let copy = pick_cells(&duplicated, 1);
+    let source = attack_cells(&duplicated, 0);
+    let copy = attack_cells(&duplicated, 1);
     assert_pick_cells(copy);
-    assert_eq!(source, pick_cells(&opened, 0));
+    assert_eq!(source, attack_cells(&opened, 0));
     for (old, new) in source.iter().zip(copy) {
         assert_ne!(old["event"], new["event"]);
     }
@@ -639,9 +651,9 @@ fn pick_strokes_keep_their_owning_attack_in_the_session_page() {
         101,
         json!({"do":"setTremoloBarVibrato","event":source[0]["event"],"vibrato":"wide"}),
     );
-    assert_eq!(pick_cells(&edited, 0)[0]["pickStroke"], "down");
-    assert_eq!(pick_cells(&edited, 0)[0]["tremoloBarVibrato"], "wide");
-    assert_eq!(pick_cells(&edited, 1), copy);
+    assert_eq!(attack_cells(&edited, 0)[0]["pickStroke"], "down");
+    assert_eq!(attack_cells(&edited, 0)[0]["tremoloBarVibrato"], "wide");
+    assert_eq!(attack_cells(&edited, 1), copy);
     let head = save(&mut host, &edited, 102)["version"].clone();
     ok(&mut host, close_request(&edited, 103, false));
     drop(host);
@@ -650,8 +662,8 @@ fn pick_strokes_keep_their_owning_attack_in_the_session_page() {
     let launcher = example(&mut host, 2);
     let page = open_slot(&mut host, &launcher, "1")["page"].clone();
     assert_eq!(page["canUndo"], false);
-    assert_pick_cells(pick_cells(&page, 0));
-    assert_pick_cells(pick_cells(&page, 1));
+    assert_pick_cells(attack_cells(&page, 0));
+    assert_pick_cells(attack_cells(&page, 1));
     let comparison = ok(&mut host, compare(&page, &head, &before, &head));
     assert_eq!(comparison["events"]["added"], 4);
     assert_eq!(comparison["events"]["changed"], 1);
@@ -677,9 +689,9 @@ fn pick_strokes_keep_their_owning_attack_in_the_session_page() {
 
     let restored = ok(&mut host, restore_request(&page, "1", 104, &before, &head))["page"].clone();
     assert_eq!(restored["score"]["measureCount"], 1);
-    assert_pick_cells(pick_cells(&restored, 0));
+    assert_pick_cells(attack_cells(&restored, 0));
     let undone = submit(&mut host, &restored, 105, json!({"do":"undo"}));
-    assert_pick_cells(pick_cells(&undone, 1));
+    assert_pick_cells(attack_cells(&undone, 1));
     let redone = submit(&mut host, &undone, 106, json!({"do":"redo"}));
     assert_eq!(redone["score"]["measureCount"], 1);
     drop(host);
@@ -698,7 +710,7 @@ fn pick_strokes_keep_their_owning_attack_in_the_session_page() {
         .clone();
     assert_eq!(recovered["score"]["measureCount"], 1);
     assert_eq!(recovered["canUndo"], false);
-    assert_pick_cells(pick_cells(&recovered, 0));
+    assert_pick_cells(attack_cells(&recovered, 0));
     assert_eq!(ok(&mut host, list(&recovered))["head"], head);
 }
 
@@ -713,7 +725,7 @@ fn copied_pick_strokes_survive_source_close_and_durable_paste_history() {
     let launcher = example(host, 2);
     let source = open_slot(host, &launcher, "1")["page"].clone();
     let source_bar = json!({"measure":source["score"]["measures"][0]["measure"],"number":1});
-    let range = |index: usize| json!({"bar":source_bar, "onset":index.to_string(), "event":pick_cells(&source, 0)[index]["event"]});
+    let range = |index: usize| json!({"bar":source_bar, "onset":index.to_string(), "event":attack_cells(&source, 0)[index]["event"]});
     let copied = submit(
         host,
         &source,
@@ -723,7 +735,7 @@ fn copied_pick_strokes_survive_source_close_and_durable_paste_history() {
             "from":range(0),"to":range(3)
         }}}),
     );
-    assert_pick_cells(pick_cells(&copied, 0));
+    assert_pick_cells(attack_cells(&copied, 0));
     ok(host, close_request(&source, 102, false));
     let token = format!(
         "{}:{}",
@@ -744,17 +756,17 @@ fn copied_pick_strokes_survive_source_close_and_durable_paste_history() {
     });
     let placed = ok(host, paste.clone());
     assert_eq!(placed["reply"]["result"], "done", "{placed}");
-    let copied = pick_cells(&placed["page"], 0);
+    let copied = attack_cells(&placed["page"], 0);
     assert_pick_cells(copied);
-    assert_ne!(copied[0]["event"], pick_cells(&source, 0)[0]["event"]);
+    assert_ne!(copied[0]["event"], attack_cells(&source, 0)[0]["event"]);
     let undone = submit(host, &placed["page"], 104, json!({"do":"undo"}));
-    assert_eq!(pick_cells(&undone, 0), pick_cells(&target, 0));
+    assert_eq!(attack_cells(&undone, 0), attack_cells(&target, 0));
     let retry = ok(host, paste);
     assert_eq!(retry["reply"], placed["reply"]);
     assert_eq!(retry["page"]["score"], undone["score"]);
     assert_eq!(retry["page"]["canRedo"], true);
     let redone = submit(host, &undone, 105, json!({"do":"redo"}));
-    assert_eq!(pick_cells(&redone, 0), copied);
+    assert_eq!(attack_cells(&redone, 0), copied);
 }
 
 #[test]
@@ -762,6 +774,250 @@ fn both_exports_block_pick_strokes_once_per_event_and_keep_the_plain_control() {
     let library = Library::new();
     pick_exercise(&library, "1", true);
     pick_exercise(&library, "2", false);
+    assert_blocked_exports(&library, "pickStroke", &[]);
+}
+
+const FIRST_TEXT: &str = "Près & \"doux\"  (e\u{301})";
+const SECOND_TEXT: &str = "grad.";
+
+fn text_exercise(library: &Library, slot: &str, picking: bool) -> Json {
+    save_attack_exercise(
+        library,
+        slot,
+        picking,
+        [FIRST_TEXT, SECOND_TEXT].map(|text| Some(BeatText::new(text).unwrap())),
+    )
+}
+
+fn assert_text_cells(cells: &[Json]) {
+    assert_eq!(cells.len(), 4);
+    assert_eq!(cells[0]["beatText"], FIRST_TEXT);
+    assert_eq!(cells[1]["beatText"], SECOND_TEXT);
+    assert!(cells[2].get("beatText").is_none());
+    assert_eq!(cells[3]["kind"], "rest");
+    assert!(cells[3].get("beatText").is_none());
+    let chord = cells[0]["notes"].as_array().unwrap();
+    assert_eq!(chord.len(), 2);
+    assert!(chord.iter().all(|note| note.get("beatText").is_none()));
+}
+
+#[test]
+fn beat_text_survives_bar_duplication_fret_edit_saves_restore_and_recovery() {
+    let library = Library::new();
+    let before = text_exercise(&library, "1", true);
+    let mut host = library.host();
+    let launcher = example(&mut host, 1);
+    let opened = open_slot(&mut host, &launcher, "1")["page"].clone();
+    let original = attack_cells(&opened, 0);
+    assert_text_cells(original);
+    assert_pick_cells(original);
+
+    let duplicated = submit(&mut host, &opened, 100, bar_action("duplicate", &opened));
+    let copied = attack_cells(&duplicated, 1);
+    assert_eq!(attack_cells(&duplicated, 0), original);
+    assert_text_cells(copied);
+    assert_pick_cells(copied);
+    for (old, new) in original.iter().zip(copied) {
+        assert_ne!(old["event"], new["event"]);
+        if let Some(notes) = old["notes"].as_array() {
+            for (note, copy) in notes.iter().zip(new["notes"].as_array().unwrap()) {
+                assert_ne!(note["note"], copy["note"]);
+            }
+        }
+    }
+
+    let edited = refret(&mut host, &duplicated, 101, 2);
+    let first = &attack_cells(&edited, 0)[0];
+    assert_eq!(first["event"], original[0]["event"]);
+    assert_eq!(first["beatText"], FIRST_TEXT);
+    assert_eq!(first["notes"][0]["note"], original[0]["notes"][0]["note"]);
+    assert_eq!(first["notes"][0]["stop"]["fret"], 2);
+    assert_eq!(attack_cells(&edited, 1), copied);
+    let undone = submit(&mut host, &edited, 102, json!({"do":"undo"}));
+    assert_eq!(attack_cells(&undone, 0), original);
+    let refused = ok(
+        &mut host,
+        submit_request(
+            &undone,
+            110,
+            json!({"do":"edit","edits":[
+                {"do":"changeFret","note":first["notes"][0]["note"],"stop":{"string":1,"fret":3}},
+                {"do":"insertRest","at":{"staff":undone["staff"],"voice":1,
+                    "measure":undone["score"]["measures"][0]["measure"],"onset":"1/2"},
+                    "value":{"base":"quarter","dots":0}}
+            ]}),
+        ),
+    );
+    assert_eq!(refused["reply"]["refusal"]["reason"], "overlap");
+    assert_eq!(refused["page"], undone);
+    let redone = submit(&mut host, &undone, 103, json!({"do":"redo"}));
+    assert_eq!(attack_cells(&redone, 0), attack_cells(&edited, 0));
+    let with_vibrato = edit(
+        &mut host,
+        &redone,
+        104,
+        json!({"do":"setTremoloBarVibrato","event":first["event"],"vibrato":"wide"}),
+    );
+    let after = &attack_cells(&with_vibrato, 0)[0];
+    assert_eq!(after["beatText"], FIRST_TEXT);
+    assert_eq!(after["pickStroke"], "down");
+    assert_eq!(after["tremoloBarVibrato"], "wide");
+    let head = save(&mut host, &with_vibrato, 105)["version"].clone();
+    ok(&mut host, close_request(&with_vibrato, 106, false));
+    drop(host);
+
+    let mut host = library.host();
+    let launcher = example(&mut host, 2);
+    let reopened = open_slot(&mut host, &launcher, "1")["page"].clone();
+    assert_eq!(reopened["canUndo"], false);
+    assert_text_cells(attack_cells(&reopened, 0));
+    assert_text_cells(attack_cells(&reopened, 1));
+    assert_eq!(attack_cells(&reopened, 0)[0]["notes"][0]["stop"]["fret"], 2);
+    let diff = ok(&mut host, compare(&reopened, &head, &before, &head));
+    assert_eq!(diff["notes"]["changed"], 1);
+    assert_eq!(diff["events"]["added"], 4);
+    assert_eq!(diff["events"]["changed"], 1);
+    let events = diff["events"]["sample"].as_array().unwrap();
+    let changed = events.iter().find(|row| row["after"]["bar"] == 1).unwrap();
+    assert_eq!(changed["before"]["beatText"], FIRST_TEXT);
+    assert_eq!(changed["after"]["beatText"], FIRST_TEXT);
+    assert_eq!(changed["after"]["tremoloBarVibrato"], "wide");
+    for (onset, text) in [
+        ("0", Some(FIRST_TEXT)),
+        ("1", Some(SECOND_TEXT)),
+        ("2", None),
+        ("3", None),
+    ] {
+        let row = events
+            .iter()
+            .find(|row| row["after"]["bar"] == 2 && row["after"]["onset"] == onset)
+            .unwrap();
+        assert_eq!(row["after"].get("beatText"), text.map(Json::from).as_ref());
+    }
+    let restored = ok(
+        &mut host,
+        restore_request(&reopened, "1", 107, &before, &head),
+    )["page"]
+        .clone();
+    assert_eq!(restored["score"]["measureCount"], 1);
+    assert_text_cells(attack_cells(&restored, 0));
+    assert_eq!(attack_cells(&restored, 0)[0]["notes"][0]["stop"]["fret"], 0);
+    drop(host);
+
+    let mut host = library.host();
+    let launcher = example(&mut host, 3);
+    let offer = open_slot(&mut host, &launcher, "1");
+    assert_eq!(offer["kind"], "recovery");
+    let recovered = ok(
+        &mut host,
+        project(
+            &launcher,
+            json!({"action":"recover","id":"1","token":offer["token"]}),
+        ),
+    )["page"]
+        .clone();
+    assert_eq!(recovered["score"]["measureCount"], 1);
+    assert_eq!(recovered["canUndo"], false);
+    assert_text_cells(attack_cells(&recovered, 0));
+    assert_eq!(ok(&mut host, list(&recovered))["head"], head);
+}
+
+#[test]
+fn beat_text_survives_a_confirmed_passage_paste_after_source_close() {
+    let library = Library::new();
+    text_exercise(&library, "1", false);
+    let host = &mut library.host();
+    let blank = example(host, 1);
+    let target = put(host, &blank, 100);
+    assert!(
+        attack_cells(&target, 0)
+            .iter()
+            .all(|cell| cell.get("beatText").is_none())
+    );
+    let first_save = save(host, &target, 101);
+    let target = read(host, &target);
+    let launcher = example(host, 2);
+    let source = open_slot(host, &launcher, "1")["page"].clone();
+    let source_bar = json!({"measure":source["score"]["measures"][0]["measure"],"number":1});
+    let endpoint = |i: usize| json!({"bar":source_bar,"onset":i.to_string(),"event":attack_cells(&source, 0)[i]["event"]});
+    submit(
+        host,
+        &source,
+        102,
+        json!({"do":"beats","passage":{
+            "command":"copy","previous":null,"range":{
+                "part":source["score"]["parts"][0]["part"],"staff":source["staff"],"voice":1,
+                "from":endpoint(0),"to":endpoint(3)
+            }
+        }}),
+    );
+    ok(host, close_request(&source, 103, false));
+    let clipboard = format!(
+        "{}:{}",
+        source["score"]["session"].as_str().unwrap(),
+        operation(102)
+    );
+    let mut paste = submit_request(
+        &target,
+        104,
+        json!({"do":"beats","passage":{
+            "command":"paste","clipboard":clipboard,"replace":false,"at":{
+                "part":target["score"]["parts"][0]["part"],"staff":target["staff"],"voice":1,
+                "bar":{"measure":target["score"]["measures"][0]["measure"],"number":1},
+                "onset":"0"
+            }
+        }}),
+    );
+    let blocked = ok(host, paste.clone());
+    assert_eq!(blocked["reply"]["result"], "refused");
+    assert_eq!(
+        blocked["reply"]["refusal"]["reason"],
+        "beatReplacementRequired"
+    );
+    assert_eq!(blocked["page"], target);
+    paste["intent"]["action"]["passage"]["replace"] = json!(true);
+    let mut stale = paste.clone();
+    stale["intent"]["expected"] = blank["score"]["revision"].clone();
+    let stale = ok(host, stale);
+    assert_eq!(stale["reply"]["result"], "stale");
+    assert_eq!(stale["page"], target);
+
+    let placed = ok(host, paste.clone());
+    assert_eq!(placed["reply"]["result"], "done");
+    let copied = attack_cells(&placed["page"], 0);
+    assert_text_cells(copied);
+    assert_ne!(copied[0]["event"], attack_cells(&source, 0)[0]["event"]);
+    assert_ne!(copied[0]["event"], attack_cells(&target, 0)[0]["event"]);
+    let undone = submit(host, &placed["page"], 105, json!({"do":"undo"}));
+    assert_eq!(attack_cells(&undone, 0), attack_cells(&target, 0));
+    let retry = ok(host, paste);
+    assert_eq!(retry["reply"], placed["reply"]);
+    assert_eq!(retry["page"]["score"], undone["score"]);
+    assert_eq!(retry["page"]["canRedo"], true);
+    let redone = submit(host, &undone, 106, json!({"do":"redo"}));
+    assert_eq!(attack_cells(&redone, 0), copied);
+    save(host, &redone, 107);
+    ok(host, close_request(&redone, 108, false));
+
+    let launcher = example(host, 3);
+    let reopened = open_slot(
+        host,
+        &launcher,
+        first_save["project"]["id"].as_str().unwrap(),
+    );
+    assert_eq!(reopened["kind"], "opened");
+    assert_text_cells(attack_cells(&reopened["page"], 0));
+}
+
+#[test]
+fn both_exports_block_beat_text_once_per_event_without_exposing_the_text() {
+    let library = Library::new();
+    text_exercise(&library, "1", false);
+    pick_exercise(&library, "2", false);
+    assert_blocked_exports(&library, "beatText", &[FIRST_TEXT, SECOND_TEXT]);
+}
+
+fn assert_blocked_exports(library: &Library, code: &str, redacted_text: &[&str]) {
     let exports = Library::new();
     let host = &mut library.host().with_preview_exports(exports.0.clone());
     let launcher = example(host, 1);
@@ -782,11 +1038,13 @@ fn both_exports_block_pick_strokes_once_per_event_and_keep_the_plain_control() {
         let issues = blocked["issues"].as_array().unwrap();
         assert_eq!(issues.len(), 1);
         let issue = &issues[0];
-        assert_eq!(issue["code"], "pickStroke");
+        assert_eq!(issue["code"], code);
         assert_eq!(issue["count"], 2);
         assert_eq!(issue["part"], 1);
         assert_eq!(issue["bar"], 1);
         assert_eq!(issue["voice"], 1);
+        let message = issue["message"].as_str().unwrap();
+        assert!(redacted_text.iter().all(|text| !message.contains(text)));
         assert_eq!(ok(host, call.clone()), blocked);
         call["action"] = json!({"do":"check"});
         assert_eq!(ok(host, call), blocked);

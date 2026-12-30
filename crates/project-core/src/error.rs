@@ -25,6 +25,8 @@ pub enum ValueError {
     InvalidSongMetadata,
     /// A rehearsal label is empty, too long or contains forbidden characters.
     InvalidSectionLabel,
+    /// Beat text is empty, too long or contains forbidden characters.
+    InvalidBeatText,
     /// Identity value zero is reserved as the nil identity.
     NilIdentity,
     /// A fraction had a zero denominator.
@@ -150,6 +152,7 @@ impl fmt::Display for ValueError {
         match self {
             Self::InvalidFrettedBend => formatter.write_str("invalid fretted bend curve"),
             Self::InvalidSectionLabel => formatter.write_str("invalid section label"),
+            Self::InvalidBeatText => formatter.write_str("invalid beat text"),
             Self::InvalidSongMetadata => formatter.write_str(
                 "song credits must be single lines of at most 160 characters without surrounding whitespace or forbidden characters",
             ),
@@ -555,6 +558,8 @@ pub enum StructureError {
     InvalidTremoloBarVibrato(EventId),
     /// A pick direction requires fretted notes on a fretted instrument.
     InvalidPickStroke(EventId),
+    /// Beat text requires fretted notes on a fretted instrument.
+    InvalidBeatText(EventId),
     /// The same fretted tone carries more than one mark.
     ConflictingFrettedMarks(NoteId),
     /// A staff has two clef changes at the same position.
@@ -993,6 +998,9 @@ impl fmt::Display for StructureError {
             }
             Self::InvalidPickStroke(event) => {
                 write!(formatter, "event {event:?} cannot carry a pick direction")
+            }
+            Self::InvalidBeatText(event) => {
+                write!(formatter, "event {event:?} cannot carry beat text")
             }
             Self::ConflictingFrettedMarks(note) => {
                 write!(formatter, "fretted note {note:?} can carry only one mark")

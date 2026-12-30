@@ -391,6 +391,7 @@ export interface SavedEventFacts extends SavedLocation {
   readonly noteCount: number;
   readonly tremoloBarVibrato?: FrettedVibrato;
   readonly pickStroke?: PickStroke;
+  readonly beatText?: string;
 }
 
 export interface SavedChange<T> {

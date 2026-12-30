@@ -4,6 +4,8 @@ Start at the [current checkpoint](development.md#current-checkpoint). The produc
 
 Open the [architecture diagrams](architecture/README.md) to trace a note, take or proposal through the planned system. The [roadmap diagrams](architecture/17-development-roadmap.md) show how the packages fit together.
 
+Try the GP7 exercises for [rhythmic grouping and a blank ending](compatibility/gp-beaming.md) and [a short instruction on a beat](compatibility/gp-beat-text.md).
+
 Follow [upstrokes and downstrokes](compatibility/gp-pick-stroke.md) through a fret change, Save and reopening.
 
 Follow the [two-note chord exercise](../apps/desktop/README.md#play-the-two-notes-of-an-imported-chord) through import, editing and export.

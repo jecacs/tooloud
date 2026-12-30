@@ -1151,6 +1151,7 @@ fn measure_note(
             grace,
             tremolo_bar_vibrato: Default::default(),
             pick_stroke: None,
+            beat_text: None,
         });
         measure.cursor = sum(measure.cursor, length)?;
         measure.high_water = measure.high_water.max(measure.cursor);

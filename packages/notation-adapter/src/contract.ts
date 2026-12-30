@@ -158,6 +158,8 @@ export type Cell =
       readonly tremoloBarVibrato?: FrettedVibrato;
       /** Written picking direction of the whole attack. */
       readonly pickStroke?: PickStroke;
+      /** Literal instruction of the whole attack. */
+      readonly beatText?: string;
     }
   | { readonly kind: "rest"; readonly event: Name; readonly onset: Exact; readonly value: WrittenValue }
   /** Empty time. It keeps room on the page and stands for nothing in the project. */

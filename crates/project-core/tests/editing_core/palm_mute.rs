@@ -210,6 +210,7 @@ fn palm_mute_copies_keep_independent_notes_and_survive_delete_undo() {
                 notes: contents.clone(),
                 tremolo_bar_vibrato: None,
                 pick_stroke: None,
+                beat_text: None,
             },
         ],
     )
@@ -330,6 +331,7 @@ fn palm_mute_rejects_direct_conflicts_and_marked_grace_content() {
         notes: vec![note],
         tremolo_bar_vibrato: None,
         pick_stroke: None,
+        beat_text: None,
     };
     assert!(matches!(
         submit(

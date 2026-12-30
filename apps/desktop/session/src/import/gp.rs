@@ -1,6 +1,7 @@
 //! Bounded Guitar Pro input. The parser worker calls this adapter under its
 //! resource limits, then the desktop rebuilds the same validated Rust score.
 
+pub(super) mod annotations;
 pub(super) mod bends;
 pub(super) mod dynamics;
 mod gp5;
@@ -61,6 +62,12 @@ struct Review {
     losses: Vec<Issue>,
 }
 
+type ReadScore = (
+    projection::Projection,
+    Option<GpQualification>,
+    Option<annotations::CheckedText>,
+);
+
 const RECOGNIZED: [&str; 4] = [
     "score.gpif",
     "BinaryStylesheet",
@@ -81,7 +88,7 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
     );
     let mut review = Review::default();
     let mut candidate = match load(&mut source, bytes, &mut review) {
-        Ok((mut projection, mut qualification)) => {
+        Ok((mut projection, mut qualification, checked_text)) => {
             let mut candidate = parse_musicxml(source, projection.xml.as_bytes());
             let paired = qualification
                 .as_ref()
@@ -184,6 +191,29 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
                     Ok(()) => {
                         candidate.score = score;
                         candidate.report.capabilities.push(pick::CAPABILITY.into());
+                    }
+                    Err(issue) => {
+                        candidate.issue(issue);
+                        qualification = None;
+                    }
+                }
+            }
+            if let Some(checked) = checked_text {
+                let mut score = candidate.score.take().filter(|_| candidate.report.editable);
+                match score
+                    .as_mut()
+                    .ok_or_else(|| annotations::proof_issue(None))
+                    .and_then(|score| checked.bind(score))
+                {
+                    Ok(proof) => {
+                        candidate.score = score;
+                        candidate
+                            .report
+                            .capabilities
+                            .push(annotations::CAPABILITY.into());
+                        if let Some(qualification) = &mut qualification {
+                            qualification.written_beat_text = Some(proof);
+                        }
                     }
                     Err(issue) => {
                         candidate.issue(issue);
@@ -361,11 +391,7 @@ fn restore_source_locations(
     }
 }
 
-fn load(
-    source: &mut Source,
-    bytes: &[u8],
-    review: &mut Review,
-) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
+fn load(source: &mut Source, bytes: &[u8], review: &mut Review) -> Result<ReadScore, Issue> {
     if bytes.len() > SOURCE_LIMIT {
         return Err(problem(
             "sourceLimit",
@@ -398,6 +424,7 @@ fn load(
                 written_transitions: None,
                 written_bends: None,
                 written_pick_stroke: None,
+                written_beat_text: None,
             })
         } else {
             None
@@ -405,6 +432,7 @@ fn load(
         return Ok((
             projection::score_xml(&[score], None, projection::MarkProjection::Legacy, None)?,
             qualification,
+            None,
         ));
     }
     let container = vibrato::Container::identify(bytes);
@@ -516,7 +544,7 @@ fn load_gpif(
     review: &mut Review,
     canonical: &[u8],
     container: vibrato::Container,
-) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
+) -> Result<ReadScore, Issue> {
     let raw = checked_gpif(source, gpif)?;
     let inspected = preflight::check(&raw, source.format)?;
     drop(raw);
@@ -548,7 +576,7 @@ fn finish_gpif(
     mode: &'static str,
     canonical: &[u8],
     container: vibrato::Container,
-) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
+) -> Result<ReadScore, Issue> {
     if has_pair(&inspected) {
         if let [track] = inspected.as_mut_slice() {
             review.losses.extend(
@@ -558,7 +586,46 @@ fn finish_gpif(
                     .extract_if(.., |issue| issue.code == bends::LOSS),
             );
         }
-        return finish_pair(source, inspected, review, canonical);
+        let (rendered, qualification) = finish_pair(source, inspected, review, canonical)?;
+        return Ok((rendered, qualification, None));
+    }
+    if let Some((annotation, mut qualification)) =
+        annotations::qualification(container, source, &inspected, review)
+    {
+        let scores = alpha_tab(mode, canonical, Some(annotation.evidence()))?;
+        let rendered =
+            projection::score_xml(&scores, Some(&inspected), annotation.options(), None)?;
+        let track = &inspected[0];
+        let checked_text = match annotation {
+            annotations::Mode::PaddedBeaming => {
+                if let Some(first) = track.bars.iter().position(|bar| bar.blank) {
+                    qualification.blank_suffix = Some(blank_suffix(source, &inspected, first)?);
+                }
+                if !track
+                    .review
+                    .warnings
+                    .iter()
+                    .any(|issue| issue.code == "gpBarLayout")
+                {
+                    modern::omit(
+                        review,
+                        "gpBarLayout",
+                        "The editor leaves source scale, beaming and stem layout behind.",
+                        Location {
+                            measure: 1,
+                            ..Location::default()
+                        },
+                    );
+                }
+                None
+            }
+            annotations::Mode::BeatText => Some(annotations::CheckedText::from_reader(
+                source, track, &scores,
+            )?),
+        };
+        // Only this profile's exact source losses were accounted for.
+        review.warnings.append(&mut inspected[0].review.warnings);
+        return Ok((rendered, Some(qualification), checked_text));
     }
     if let Some(mut qualification) = pick::qualification(container, source, &inspected, review) {
         let scores = alpha_tab(mode, canonical, Some(pick::EVIDENCE))?;
@@ -586,7 +653,7 @@ fn finish_gpif(
         }
         review.warnings.append(&mut track.review.warnings);
         qualification.written_pick_stroke = Some(proof);
-        return Ok((rendered, Some(qualification)));
+        return Ok((rendered, Some(qualification), None));
     }
     for track in &mut inspected {
         review.losses.append(&mut track.review.losses);
@@ -700,7 +767,7 @@ fn finish_gpif(
         }
     }
     if let Some(first) = inspected[0].bars.iter().position(|bar| bar.blank) {
-        let (Some(proof), Some(version)) = (&mut qualification, source.modern_gp_version()) else {
+        let (Some(proof), Some(_)) = (&mut qualification, source.modern_gp_version()) else {
             if !review.losses.is_empty() {
                 // Refuse the blank-bearing file and retain any independent reason.
                 return Err(review.losses.remove(0));
@@ -716,35 +783,7 @@ fn finish_gpif(
                 ..Location::default()
             }));
         };
-        let written_parts = inspected
-            .iter()
-            .map(|track| {
-                track.bars[..first]
-                    .iter()
-                    .map(|bar| {
-                        bar.beats
-                            .iter()
-                            .map(|beat| {
-                                let (value, _) = beat.rhythm.written_value()?;
-                                Ok(GpWrittenOccurrence {
-                                    length: value.length().value().into(),
-                                    tones: beat.notes.len(),
-                                })
-                            })
-                            .collect::<Result<Vec<_>, Issue>>()
-                    })
-                    .collect::<Result<Vec<_>, Issue>>()
-            })
-            .collect::<Result<Vec<_>, Issue>>()?;
-        let bars = &inspected[0].bars;
-        proof.blank_suffix = Some(GpBlankSuffix {
-            version: version.to_owned(),
-            content_id: source.content_id.clone(),
-            first_measure: first as u16 + 1,
-            measure_count: (bars.len() - first) as u16,
-            meters: bars.iter().map(|bar| bar.meter).collect(),
-            written_parts,
-        });
+        proof.blank_suffix = Some(blank_suffix(source, &inspected, first)?);
     }
     if let Some(ties) = &ties
         && qualification.is_none()
@@ -761,12 +800,11 @@ fn finish_gpif(
         &scores,
         Some(&inspected),
         projection::Options {
-            marks,
             spell_standard_tuning: (changing || written_bends) && qualification.is_some(),
             written_vibrato: written_vibrato || combined_vibrato,
             written_bends,
             written_transitions,
-            written_pick_stroke: false,
+            ..marks.into()
         },
         ties.as_ref(),
     )?;
@@ -816,7 +854,49 @@ fn finish_gpif(
     if written_vibrato {
         review.losses.retain(|issue| issue.code != "gpVibrato");
     }
-    Ok((rendered, qualification))
+    Ok((rendered, qualification, None))
+}
+
+fn blank_suffix(
+    source: &Source,
+    tracks: &[preflight::Gpif],
+    first: usize,
+) -> Result<GpBlankSuffix, Issue> {
+    let version = source.modern_gp_version().ok_or_else(|| {
+        problem(
+            "gpVoice",
+            "The source's blank bars require an ordinary qualified GP7 or GP8 score.",
+        )
+    })?;
+    let written_parts = tracks
+        .iter()
+        .map(|track| {
+            track.bars[..first]
+                .iter()
+                .map(|bar| {
+                    bar.beats
+                        .iter()
+                        .map(|beat| {
+                            let (value, _) = beat.rhythm.written_value()?;
+                            Ok(GpWrittenOccurrence {
+                                length: value.length().value().into(),
+                                tones: beat.notes.len(),
+                            })
+                        })
+                        .collect::<Result<Vec<_>, Issue>>()
+                })
+                .collect::<Result<Vec<_>, Issue>>()
+        })
+        .collect::<Result<Vec<_>, Issue>>()?;
+    let bars = &tracks[0].bars;
+    Ok(GpBlankSuffix {
+        version: version.to_owned(),
+        content_id: source.content_id.clone(),
+        first_measure: first as u16 + 1,
+        measure_count: (bars.len() - first) as u16,
+        meters: bars.iter().map(|bar| bar.meter).collect(),
+        written_parts,
+    })
 }
 
 fn has_pair(tracks: &[preflight::Gpif]) -> bool {
@@ -1100,3 +1180,6 @@ pub(crate) mod vibrato_checks;
 
 #[cfg(all(test, target_os = "linux"))]
 mod pick_checks;
+
+#[cfg(test)]
+mod annotation_checks;

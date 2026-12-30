@@ -11,14 +11,14 @@
 use std::fmt;
 
 use crate::{
-    Alteration, Anchor, Clef, ClipId, Dynamic, EditError, EventId, Fingering, FrettedArticulation,
-    FrettedBend, FrettedInstrument, FrettedVibrato, GraceEventId, GraceKind, InstrumentAssignment,
-    KeySignature, LocalOffset, MeasureId, MeasureKind, MeasurePosition, NoteContent, NoteId,
-    Occurrence, OperationId, OrdinaryLength, PartId, PercussionSoundId, PerformancePosition,
-    PickStroke, ProjectId, ProposalId, RepeatMarker, RepeatSection, ReviewId, Revision,
-    SectionLabel, SessionId, SongMetadata, SourceFrame, SourceId, SourceRange, SpelledPitch,
-    StaffId, StringNumber, StructureError, TempoError, TempoMark, TimeSignature, TrackId,
-    TransactionId, TransitionKind, ValueError, VoiceNumber, VoiceSlot, WrittenValue,
+    Alteration, Anchor, BeatText, Clef, ClipId, Dynamic, EditError, EventId, Fingering,
+    FrettedArticulation, FrettedBend, FrettedInstrument, FrettedVibrato, GraceEventId, GraceKind,
+    InstrumentAssignment, KeySignature, LocalOffset, MeasureId, MeasureKind, MeasurePosition,
+    NoteContent, NoteId, Occurrence, OperationId, OrdinaryLength, PartId, PercussionSoundId,
+    PerformancePosition, PickStroke, ProjectId, ProposalId, RepeatMarker, RepeatSection, ReviewId,
+    Revision, SectionLabel, SessionId, SongMetadata, SourceFrame, SourceId, SourceRange,
+    SpelledPitch, StaffId, StringNumber, StructureError, TempoError, TempoMark, TimeSignature,
+    TrackId, TransactionId, TransitionKind, ValueError, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -156,6 +156,8 @@ pub enum Command {
         tremolo_bar_vibrato: Option<FrettedVibrato>,
         /// The written pick direction shared by a captured fretted event.
         pick_stroke: Option<PickStroke>,
+        /// The plain-text instruction on a captured fretted event.
+        beat_text: Option<BeatText>,
     },
     /// Adds a note to an event, so that the event becomes or extends a chord.
     /// The new note shares the event's onset and length.
@@ -1148,6 +1150,8 @@ pub enum Rejection {
     TremoloBarVibratoTarget,
     /// The placed pick direction needs an ordinary fretted event on a fretted instrument.
     PickStrokeTarget,
+    /// The placed beat text needs an ordinary fretted event on a fretted instrument.
+    BeatTextTarget,
     /// The note's string cannot play the written pitch. These stops can,
     /// string 1 first. Name one string in the command.
     ChooseString(Vec<Fingering>),
@@ -1394,6 +1398,8 @@ impl fmt::Display for Rejection {
                 .write_str("tremolo-bar vibrato requires an ordinary sounding fretted attack"),
             Self::PickStrokeTarget => formatter
                 .write_str("a pick direction requires fretted notes on a fretted instrument"),
+            Self::BeatTextTarget => formatter
+                .write_str("beat text requires fretted notes on a fretted instrument"),
             Self::NoPlayableString => {
                 formatter.write_str("no string of the instrument can play the written pitch")
             }

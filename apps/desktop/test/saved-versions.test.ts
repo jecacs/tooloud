@@ -272,6 +272,36 @@ describe("saved version replies", () => {
     ).toBeNull();
   });
 
+  it("only accepts literal beat text on saved event facts with notes", () => {
+    const before = { ...eventFacts, noteCount: 1, beatText: "grad", pickStroke: "up", tremoloBarVibrato: "wide" };
+    const after = { ...before, beatText: 'Café & "e\u0301"  go' };
+    const withEvent = (after: object) => ({
+      ...diff,
+      notes: empty,
+      events: { ...empty, changed: 1, sample: [{ id: entity(10), before, after }] },
+    });
+    expect(checkedSavedVersionReply(compare, withEvent(after))).toMatchObject({
+      events: { sample: [{ before, after }] },
+    });
+    for (const invalid of [
+      { ...after, noteCount: 0 },
+      { ...after, annotation: "grad" },
+      Object.assign(Object.create({ beatText: "grad" }), eventFacts),
+      ...[null, undefined, [], false, "", "🎵".repeat(33), " word", "a\u2066b", "Hi<"].map((beatText) => ({
+        ...after,
+        beatText,
+      })),
+    ]) {
+      expect(checkedSavedVersionReply(compare, withEvent(invalid))).toBeNull();
+    }
+    expect(
+      checkedSavedVersionReply(compare, {
+        ...diff,
+        notes: { ...diff.notes, sample: [{ ...note, after: { ...changed, beatText: "grad" } }] },
+      }),
+    ).toBeNull();
+  });
+
   it("requires a real first, continuation and terminal page with an unchanged head at the same revision", () => {
     expect(checkedSavedVersionReply(request, page(0))).toEqual(page(0));
     expect(checkedSavedVersionReply(request, page(1))).toEqual(page(1));

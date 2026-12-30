@@ -32,7 +32,7 @@ use crate::edit::{Rewritten, percussion_note, refretted, rewritten, rewritten_on
 use crate::identity::{IdentitySequence, IdentityValue};
 use crate::transition::TransitionLinks;
 use crate::{
-    ClefChange, ClipId, Command, CommandResult, Dependency, DynamicMark, Event, EventId,
+    BeatText, ClefChange, ClipId, Command, CommandResult, Dependency, DynamicMark, Event, EventId,
     FrettedTransition, FrettedVibrato, GraceEvent, GraceEventId, KeyChange, LocalOffset, MeasureId,
     Media, NoteId, OrdinaryLength, Part, PartId, PickStroke, Project, Proposal, Rejection, Score,
     SongMetadata, Staff, StaffId, StructureError, Tie, Timeline, Voice, VoiceSlot,
@@ -50,6 +50,7 @@ type Measures = HashMap<MeasureId, (usize, OrdinaryLength)>;
 struct PlacementMarks {
     tremolo_bar_vibrato: Option<FrettedVibrato>,
     pick_stroke: Option<PickStroke>,
+    beat_text: Option<BeatText>,
 }
 
 /// Where a note lives in the draft's lazy index.
@@ -244,6 +245,7 @@ impl<'a> Draft<'a> {
                 ref notes,
                 tremolo_bar_vibrato,
                 pick_stroke,
+                ref beat_text,
             } => self.place_event(
                 voice,
                 measure,
@@ -253,6 +255,7 @@ impl<'a> Draft<'a> {
                 PlacementMarks {
                     tremolo_bar_vibrato,
                     pick_stroke,
+                    beat_text: beat_text.clone(),
                 },
             ),
             Command::AddChordTone { event, input } => self.add_tone(event, input),

@@ -3,12 +3,14 @@
 use std::{collections::HashMap, fmt::Write as _};
 
 use librecompose_project_core::{
-    MeasureId, MeasurePosition, NoteDescription, Project, SpelledPitch, VoiceSlot, WrittenValue,
+    BeatText, MeasureId, MeasurePosition, NoteDescription, Project, SpelledPitch, VoiceSlot,
+    WrittenValue,
 };
 use librecompose_project_io::{Error, VersionId, Writer, WrittenEvent};
 use serde::Serialize;
 
 use super::ProjectResult;
+use crate::protocol::serialize_beat_text;
 use crate::{
     Answer, Articulation, Bend, CallError, Harmonic, Host, PickDirection, Pitch, Stop,
     TransitionMark, Value, Vibrato, check_revision, documents::closed_session, revision,
@@ -341,6 +343,11 @@ struct EventFacts {
     tremolo_bar_vibrato: Option<Vibrato>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pick_stroke: Option<PickDirection>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_beat_text"
+    )]
+    beat_text: Option<BeatText>,
 }
 
 impl EventFacts {
@@ -350,6 +357,7 @@ impl EventFacts {
             note_count: event.notes.len(),
             tremolo_bar_vibrato: event.tremolo_bar_vibrato.map(Vibrato::from),
             pick_stroke: event.pick_stroke.map(Into::into),
+            beat_text: event.beat_text.clone(),
         }
     }
 }

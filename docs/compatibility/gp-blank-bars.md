@@ -8,6 +8,8 @@ enter a fret and use Undo to return it to empty space. A written rest earlier
 in the score stays a written rest. MIDI preview retains the ending timeline
 and releases each sounded note within the written music.
 
+See [the ordinary GP7 grouping exercise](gp-beaming.md) for a supported padded layout rule that also appears on the final blank measure.
+
 ## Qualified source
 
 Every guitar needs a reached sounded note before the shared blank span and

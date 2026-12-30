@@ -254,3 +254,174 @@ test.each([
     location: { part: 1, staff: 1, voice, measure, element },
   });
 });
+
+test("GP7 beat text mode reports each owned occurrence and leaves ordinary projection unchanged", async () => {
+  const change = `score.tracks[0].staves[0].bars[0].voices[0].beats[0].text = "Lightly";`;
+  const checked = (await readModel(plainPick, ["beatText"], change)) as {
+    score: { bars: { beats: { beatText?: string; ticks?: number[] }[] }[] };
+  };
+  const ordinary = (await readModel(plainPick, [], change)) as typeof checked;
+  const beats = checked.score.bars[0]?.beats;
+  expect(beats?.map(({ beatText }) => beatText)).toEqual(["Lightly", "", "", "", "", ""]);
+  expect(beats?.[0]?.ticks).toEqual([0, 480, 0, 480]);
+  expect(beats?.map(({ beatText, ticks, ...beat }) => beat)).toEqual(ordinary.score.bars[0]?.beats);
+});
+
+const annotation = (fixture: string) =>
+  new URL(`../../../tests/fixtures/import/beat-annotations/${fixture}.gp`, import.meta.url);
+const textModel = (change = "", fixture = "text") =>
+  readModel(
+    annotation(fixture),
+    ["beatText"],
+    `
+    const bar = score.tracks[0].staves[0].bars[0];
+    const lane = bar.voices[0];
+    const [first, second, reused, , chord, rest] = lane.beats;
+    ${change}
+  `,
+  );
+const paddedModel = (change = "", fixture = "padded") =>
+  readModel(
+    annotation(fixture),
+    ["paddedBeaming"],
+    `
+    const [first, second, , blank] = score.masterBars;
+    const tail = score.tracks[0].staves[0].bars[3];
+    ${change}
+  `,
+  );
+
+test("GP7 padded beaming evidence covers every master including the empty placeholder", async () => {
+  const written = { beats: [expect.objectContaining({ empty: false }), expect.objectContaining({ empty: false })] };
+  const blank = { emptyPlaceholder: true, beats: [expect.objectContaining({ empty: true, notes: [] })] };
+  const rule = { beamingId: "2_4__4_1_1", beaming: [4, [1, 1]] };
+  const reply = (await paddedModel()) as { score: { bars: ({ beamingId?: string; beaming?: unknown } & object)[] } };
+  expect(reply).toEqual({
+    score: expect.objectContaining({
+      bars: [
+        expect.objectContaining({ ...written, ...rule }),
+        expect.objectContaining({ ...written, ...rule }),
+        expect.objectContaining({ ...written, ...rule }),
+        expect.objectContaining({ ...blank, ...rule }),
+      ],
+    }),
+  });
+  const ordinary = { ...reply.score, bars: reply.score.bars.map(({ beamingId, beaming, ...bar }) => bar) };
+  for (const fixture of ["padded", "positive"]) {
+    expect(await readModel(annotation(fixture), [], "")).toEqual({ score: ordinary });
+  }
+});
+
+test("GP7 padded beaming evidence uses the verified length of a 4/4 master", async () => {
+  const rule = { beamingId: "4_4__4_1_1_1_1", beaming: [4, [1, 1, 1, 1]] };
+  const result = await paddedModel(
+    `
+    first.actualBeamingRules = {
+      uniqueId: "4_4__4_1_1_1_1",
+      groups: new Map([[4, [1, 1, 1, 1]]]),
+      timeSignatureNumerator: 4,
+      timeSignatureDenominator: 4,
+    };
+  `,
+    "plain",
+  );
+  expect(result).toEqual({
+    score: expect.objectContaining({ bars: [expect.objectContaining({ meter: [4, 4], ...rule })] }),
+  });
+});
+
+test.each([
+  ["missing rule", "first.actualBeamingRules = undefined;", 1],
+  ["omitted blank rule", "blank.actualBeamingRules = undefined;", 4],
+  ["ambiguous grouping", "first.actualBeamingRules.groups.set(8, [4]);", 1],
+  ["invalid groups", "first.actualBeamingRules.groups.set(4, [1, 0, 1]);", 1],
+  ["wrong rule identity", "first.actualBeamingRules.uniqueId = '2_4__8_4';", 1],
+  ["wrong declaring meter", "first.actualBeamingRules.timeSignatureNumerator = 4;", 1],
+  ["wrong master owner", "second.score = null;", 2],
+  ["wrong blank voice owner", "tail.voices[0].bar = null;", 4],
+  ["extra annotation", "tail.voices[0].beats[0].text = 'Added';", 4],
+  ["changed blank timing", "tail.voices[0].beats[0].playbackDuration += 1;", 4],
+  ["changed blank dynamics", "tail.voices[0].beats[0].dynamics = 7;", 4],
+])("GP7 padded beaming evidence refuses %s", async (_, change, measure) => {
+  expect(await paddedModel(change)).toEqual({
+    error: expect.stringMatching(/^The GP reader/),
+    location: expect.objectContaining({ measure }),
+  });
+});
+
+test.each([
+  ["tremolo", "beat.tremoloPicking = { marks: 1, style: 0 };"],
+  ["fade", "beat.fade = 1;"],
+  ["barre", "beat.barreFret = 2; beat.barreShape = 1;"],
+])("GP7 annotation modes refuse the unexpected model technique %s", async (_, change) => {
+  const padded = await paddedModel(`const beat = tail.voices[0].beats[0]; ${change}`);
+  expect(padded).toEqual({
+    error: expect.stringMatching(/^The GP reader/),
+    location: expect.objectContaining({ measure: 4, element: 1 }),
+  });
+  const text = await textModel(`const beat = first; ${change}`);
+  expect(text).toEqual({
+    error: expect.stringMatching(/^The GP reader/),
+    location: expect.objectContaining({ measure: 1, element: 1 }),
+  });
+});
+
+test("GP7 beat text comes from the actual reader on each 4/4 reuse and verbatim in 2/4 CDATA", async () => {
+  const mark = (beatText: string, start: number, length: number) =>
+    expect.objectContaining({ beatText, ticks: [start, length, start, length] });
+  expect(await textModel()).toEqual({
+    score: expect.objectContaining({
+      bars: [
+        expect.objectContaining({
+          beats: [
+            mark("Lightly", 0, 480),
+            mark("", 480, 480),
+            mark("Lightly", 960, 480),
+            mark("", 1440, 480),
+            mark("", 1920, 960),
+            mark("", 2880, 960),
+          ],
+        }),
+      ],
+    }),
+  });
+  expect(await textModel("", "text-cdata")).toEqual({
+    score: expect.objectContaining({
+      bars: [
+        expect.objectContaining({
+          meter: [2, 4],
+          beats: [mark("", 0, 960), mark('Café & "e\u0301" grad — keep it light', 960, 960)],
+        }),
+      ],
+    }),
+  });
+  expect(await textModel(`first.text = "grad";`)).toEqual({
+    score: expect.objectContaining({
+      bars: [expect.objectContaining({ beats: expect.arrayContaining([mark("grad", 0, 480)]) })],
+    }),
+  });
+});
+
+test.each([
+  ["missing field", "delete second.text;", 2],
+  ["undefined field", "second.text = undefined;", 2],
+  ["empty model text", "second.text = '';", 2],
+  ["numeric field", "second.text = 12;", 2],
+  ["markup delimiter", "first.text = '<img>';", 1],
+  ["too many scalars", "first.text = '🎵'.repeat(33);", 1],
+  ["leading Unicode whitespace", "first.text = '\\u0085x';", 1],
+  ["directional override", "first.text = 'x\\u202ey';", 1],
+  ["unpaired surrogate", "first.text = '\\ud800';", 1],
+  ["marked chord", "chord.text = 'Chord';", 5],
+  ["marked rest", "rest.text = 'Rest';", 6],
+  ["wrong beat owner", "first.voice = null;", 1],
+  ["reused model beat", "reused.id = first.id;", 3],
+  ["wrong note owner", "first.notes[0].beat = second;", 1],
+  ["wrong display timing", "first.displayStart += 1;", 1],
+  ["wrong playback timing", "first.playbackDuration += 1;", 1],
+])("GP7 beat text evidence refuses %s", async (_, change, element) => {
+  expect(await textModel(change)).toEqual({
+    error: expect.stringMatching(/^The GP reader/),
+    location: { part: 1, staff: 1, voice: 1, measure: 1, element },
+  });
+});

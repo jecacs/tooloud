@@ -44,6 +44,7 @@ fn placed_pick_strokes_survive_save_fresh_open_recovery_and_operation_replay() {
         notes,
         tremolo_bar_vibrato: vibrato,
         pick_stroke: Some(stroke),
+        beat_text: None,
     };
 
     let up = writer.request(
@@ -64,6 +65,7 @@ fn placed_pick_strokes_survive_save_fresh_open_recovery_and_operation_replay() {
                 notes: notes.clone(),
                 tremolo_bar_vibrato: Some(Wide),
                 pick_stroke: Some(Up),
+                beat_text: None,
             }],
             playability: Playability::Report,
         },

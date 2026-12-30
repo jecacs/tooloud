@@ -10,7 +10,7 @@ use crate::edit::{
 };
 use crate::identity::IdentitySequence;
 use crate::score::{
-    TieEnd, TiePitch, TieShape, TieTone, supports_pick_stroke, supports_tremolo_bar_vibrato,
+    TieEnd, TiePitch, TieShape, TieTone, is_fretted_event, supports_tremolo_bar_vibrato,
 };
 use crate::transition::{TransitionTiming, TransitionTone};
 use crate::validation::{fits_measure, follows, written_pitch};
@@ -71,7 +71,11 @@ impl Draft<'_> {
         let PlacementMarks {
             tremolo_bar_vibrato,
             pick_stroke,
+            beat_text,
         } = marks;
+        let fretted_target_error = pick_stroke
+            .map(|_| Rejection::PickStrokeTarget)
+            .or_else(|| beat_text.as_ref().map(|_| Rejection::BeatTextTarget));
         self.insert_event(slot, measure, offset, |draft, identities, id, position| {
             if tremolo_bar_vibrato.is_some()
                 && !supports_tremolo_bar_vibrato(contents.iter().copied())
@@ -79,8 +83,8 @@ impl Draft<'_> {
                 return Err(Rejection::TremoloBarVibratoTarget);
             }
             let event = if contents.is_empty() {
-                if pick_stroke.is_some() {
-                    return Err(Rejection::PickStrokeTarget);
+                if let Some(error) = fretted_target_error {
+                    return Err(error);
                 }
                 Event::rest(id, position, value)
             } else {
@@ -90,10 +94,10 @@ impl Draft<'_> {
                 if tremolo_bar_vibrato.is_some() && part.instrument().fretted().is_none() {
                     return Err(Rejection::TremoloBarVibratoTarget);
                 }
-                if pick_stroke.is_some()
-                    && !supports_pick_stroke(part.instrument(), contents.iter().copied())
+                if let Some(error) = fretted_target_error
+                    && !is_fretted_event(part.instrument(), contents.iter().copied())
                 {
-                    return Err(Rejection::PickStrokeTarget);
+                    return Err(error);
                 }
                 let notes = contents.iter().map(|&content| {
                     let note = Note::new(issue(identities)?, content);
@@ -125,7 +129,8 @@ impl Draft<'_> {
             }
             .map_err(Rejection::Value)?
             .with_tremolo_bar_vibrato(tremolo_bar_vibrato)
-            .with_pick_stroke(pick_stroke);
+            .with_pick_stroke(pick_stroke)
+            .with_beat_text(beat_text);
             if event.short_tremolo_picking_note().is_some() {
                 return Err(Rejection::PlacedTremoloPickingTooShort);
             }

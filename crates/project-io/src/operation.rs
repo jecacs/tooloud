@@ -8,10 +8,10 @@ use std::{
 use crate::{
     Error,
     codec::{
-        ArticulationRecord, BendRecord, ClefRecord, Digest, Fraction, FrettedRecord, Hex, Level,
-        List, NoteContentRecord, PickStrokeRecord, Pitch, Position, RepeatSectionRecord, Rhythm,
-        SectionLabelRecord, SongMetadataRecord, Stop, TransitionKindRecord, VibratoRecord, digest,
-        encode, read_present,
+        ArticulationRecord, BeatTextRecord, BendRecord, ClefRecord, Digest, Fraction,
+        FrettedRecord, Hex, Level, List, NoteContentRecord, PickStrokeRecord, Pitch, Position,
+        RepeatSectionRecord, Rhythm, SectionLabelRecord, SongMetadataRecord, Stop,
+        TransitionKindRecord, VibratoRecord, digest, encode, read_present,
     },
     retune::part_notes,
 };
@@ -162,6 +162,7 @@ pub enum Edit {
         notes: Vec<NoteContent>,
         tremolo_bar_vibrato: Option<FrettedVibrato>,
         pick_stroke: Option<PickStroke>,
+        beat_text: Option<BeatText>,
     },
     /// Connects compatible ordinary notes, including tones created earlier in this batch.
     AddTie { from: NoteRef, to: NoteRef },
@@ -310,6 +311,7 @@ impl From<Edit> for Command {
                 notes,
                 tremolo_bar_vibrato,
                 pick_stroke,
+                beat_text,
             } => Self::PlaceEvent {
                 voice,
                 measure,
@@ -318,6 +320,7 @@ impl From<Edit> for Command {
                 notes,
                 tremolo_bar_vibrato,
                 pick_stroke,
+                beat_text,
             },
             Edit::AddTie { from, to } => Self::AddTie { from, to },
             Edit::RemoveTie { from, to } => Self::RemoveTie { from, to },
@@ -477,6 +480,7 @@ impl TryFrom<&Command> for Edit {
                 ref notes,
                 tremolo_bar_vibrato,
                 pick_stroke,
+                ref beat_text,
             } => {
                 if notes.len() > MAX_PLACED_TONES {
                     return Err(Error::Limit("placed chord tones"));
@@ -489,6 +493,7 @@ impl TryFrom<&Command> for Edit {
                     notes: notes.clone(),
                     tremolo_bar_vibrato,
                     pick_stroke,
+                    beat_text: beat_text.clone(),
                 }
             }
             Command::AddTie { from, to } => Self::AddTie { from, to },
@@ -1312,19 +1317,30 @@ enum EditRecord {
 #[serde(untagged)]
 enum PlacementMarks {
     Vibrato(VibratoRecord),
-    Picked(PickedPlacementMarks),
+    Object(PlacementMarkFields),
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PickedPlacementMarks {
-    pick_stroke: PickStrokeRecord,
+struct PlacementMarkFields {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_present"
+    )]
+    pick_stroke: Option<PickStrokeRecord>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "VibratoRecord::present"
     )]
     tremolo_bar_vibrato: Option<VibratoRecord>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_present"
+    )]
+    beat_text: Option<BeatTextRecord>,
 }
 
 impl<'de> Deserialize<'de> for PlacementMarks {
@@ -1335,7 +1351,7 @@ impl<'de> Deserialize<'de> for PlacementMarks {
             type Value = PlacementMarks;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a tremolo-bar width or a pick stroke object")
+                formatter.write_str("a tremolo-bar width or a placement marks object")
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
@@ -1344,8 +1360,14 @@ impl<'de> Deserialize<'de> for PlacementMarks {
             }
 
             fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-                PickedPlacementMarks::deserialize(de::value::MapAccessDeserializer::new(map))
-                    .map(PlacementMarks::Picked)
+                let marks =
+                    PlacementMarkFields::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                if marks.pick_stroke.is_none() && marks.beat_text.is_none() {
+                    return Err(de::Error::custom(
+                        "placement marks require pick stroke or beat text",
+                    ));
+                }
+                Ok(PlacementMarks::Object(marks))
             }
         }
 
@@ -1617,6 +1639,7 @@ impl EditRecord {
                 notes,
                 tremolo_bar_vibrato,
                 pick_stroke,
+                beat_text,
             } => Self::PlaceEvent(
                 slot(voice),
                 measure.into(),
@@ -1628,13 +1651,14 @@ impl EditRecord {
                         .map(NoteContentRecord::try_from)
                         .collect::<Result<_, _>>()?,
                 ),
-                match pick_stroke {
-                    Some(stroke) => Some(PlacementMarks::Picked(PickedPlacementMarks {
-                        pick_stroke: PickStrokeRecord(stroke),
+                if pick_stroke.is_some() || beat_text.is_some() {
+                    Some(PlacementMarks::Object(PlacementMarkFields {
+                        pick_stroke: pick_stroke.map(PickStrokeRecord),
                         tremolo_bar_vibrato: tremolo_bar_vibrato.map(VibratoRecord),
-                    })),
-                    None => tremolo_bar_vibrato
-                        .map(|width| PlacementMarks::Vibrato(VibratoRecord(width))),
+                        beat_text: beat_text.map(BeatTextRecord),
+                    }))
+                } else {
+                    tremolo_bar_vibrato.map(|width| PlacementMarks::Vibrato(VibratoRecord(width)))
                 },
             ),
             Edit::AddTie { from, to } => Self::AddTie(from.into(), to.into()),
@@ -1807,12 +1831,13 @@ impl EditRecord {
                     .into_iter()
                     .map(NoteContentRecord::into_content)
                     .collect::<Result<_, _>>()?;
-                let (pick_stroke, vibrato) = match marks {
-                    None => (None, None),
-                    Some(PlacementMarks::Vibrato(width)) => (None, Some(width.0)),
-                    Some(PlacementMarks::Picked(marks)) => (
-                        Some(marks.pick_stroke.0),
+                let (pick_stroke, vibrato, beat_text) = match marks {
+                    None => (None, None, None),
+                    Some(PlacementMarks::Vibrato(width)) => (None, Some(width.0), None),
+                    Some(PlacementMarks::Object(marks)) => (
+                        marks.pick_stroke.map(|stroke| stroke.0),
                         marks.tremolo_bar_vibrato.map(|width| width.0),
+                        marks.beat_text.map(|text| text.0),
                     ),
                 };
                 // The envelope can check local duration and the shared gesture.
@@ -1845,13 +1870,17 @@ impl EditRecord {
                         return Err(Error::Invalid("placed tremolo-bar vibrato"));
                     }
                 }
-                if pick_stroke.is_some()
+                if (pick_stroke.is_some() || beat_text.is_some())
                     && (notes.is_empty()
                         || notes
                             .iter()
                             .any(|content| !matches!(content, NoteContent::Fretted(_))))
                 {
-                    return Err(Error::Invalid("placed pick stroke"));
+                    return Err(Error::Invalid(if pick_stroke.is_some() {
+                        "placed pick stroke"
+                    } else {
+                        "placed beat text"
+                    }));
                 }
                 Edit::PlaceEvent {
                     voice,
@@ -1861,6 +1890,7 @@ impl EditRecord {
                     notes,
                     tremolo_bar_vibrato: vibrato,
                     pick_stroke,
+                    beat_text,
                 }
             }
             Self::AddTie(from, to) => Edit::AddTie {
@@ -3077,6 +3107,7 @@ mod tests {
             notes: vec![tone],
             tremolo_bar_vibrato: None,
             pick_stroke: None,
+            beat_text: None,
         }
     }
 
@@ -3580,6 +3611,7 @@ mod tests {
             notes: notes.clone(),
             tremolo_bar_vibrato: None,
             pick_stroke: None,
+            beat_text: None,
         }]);
         let legacy_wire = String::from_utf8(legacy.to_bytes().unwrap()).unwrap();
         assert!(legacy_wire.contains(unmarked));
@@ -3597,6 +3629,7 @@ mod tests {
             notes,
             tremolo_bar_vibrato: None,
             pick_stroke: None,
+            beat_text: None,
         }]);
         let bytes = request.to_bytes().unwrap();
         let wire = String::from_utf8(bytes).unwrap();
@@ -4039,6 +4072,108 @@ mod tests {
             assert!(matches!(
                 Request::from_bytes(raw.as_bytes()),
                 Err(Error::Invalid("placed pick stroke"))
+            ));
+        }
+    }
+
+    #[test]
+    fn placed_beat_text_uses_a_strict_sixth_object() {
+        let legacy = request(vec![placed(MeasureRef::Existing(
+            MeasureId::new(5).unwrap(),
+        ))]);
+        let wire = String::from_utf8(legacy.to_bytes().unwrap()).unwrap();
+        let plain = r#"[["00000000000000000000000000000006",1],{"existing":"00000000000000000000000000000005"},[1,2],["eighth",1,[3,2]],[[["f","sharp",4],[1,2],["g","flat",5]]]]"#;
+        assert!(wire.contains(plain));
+        let with_marks = |marks: &str| {
+            let prefix = plain.strip_suffix(']').unwrap();
+            wire.replacen(plain, &format!("{prefix},{marks}]"), 1)
+        };
+        for (marks, pick, width) in [
+            (r#"{"beat_text":"Léger & \"clair\""}"#, None, None),
+            (
+                r#"{"tremolo_bar_vibrato":"wide","beat_text":"Léger & \"clair\""}"#,
+                None,
+                Some(FrettedVibrato::Wide),
+            ),
+            (
+                r#"{"pick_stroke":"up","tremolo_bar_vibrato":"wide","beat_text":"Léger & \"clair\""}"#,
+                Some(PickStroke::Up),
+                Some(FrettedVibrato::Wide),
+            ),
+        ] {
+            let raw = with_marks(marks);
+            let decoded = Request::from_bytes(raw.as_bytes()).unwrap();
+            assert_eq!(decoded.to_bytes().unwrap(), raw.as_bytes());
+            let Intent::Edit(edits) = decoded.intent else {
+                panic!("edit batch");
+            };
+            let [
+                Edit::PlaceEvent {
+                    pick_stroke,
+                    tremolo_bar_vibrato,
+                    beat_text,
+                    ..
+                },
+            ] = edits.as_slice()
+            else {
+                panic!("one placed event");
+            };
+            assert_eq!((*pick_stroke, *tremolo_bar_vibrato), (pick, width));
+            assert_eq!(beat_text.as_ref().unwrap().as_str(), "Léger & \"clair\"");
+        }
+
+        for invalid in [
+            r#"null"#,
+            r#""Lightly""#,
+            r#"[null,null,"Lightly"]"#,
+            r#"{"beat_text":null}"#,
+            r#"{"beat_text":32}"#,
+            r#"{"beat_text":["Lightly"]}"#,
+            r#"{"beat_text":{"value":"Lightly"}}"#,
+            r#"{"beat_text":""}"#,
+            r#"{"beat_text":" Lightly"}"#,
+            r#"{"beat_text":"Light\u2066ly"}"#,
+            r#"{"beat_text":"Lightly>"}"#,
+            r#"{"beatText":"Lightly"}"#,
+            r#"{"beat_text":"Lightly","beat_text":"Gently"}"#,
+            r#"{"beat_text":"Lightly","beat_t\u0065xt":"Gently"}"#,
+            r#"{"beat_text":"Lightly","pick_stroke":null}"#,
+            r#"{"beat_text":"Lightly","tremolo_bar_vibrato":null}"#,
+            r#"{"beat_text":"Lightly","unknown":true}"#,
+        ] {
+            assert!(
+                matches!(
+                    Request::from_bytes(with_marks(invalid).as_bytes()),
+                    Err(Error::Json(_))
+                ),
+                "{invalid}"
+            );
+        }
+        let too_long = with_marks(&format!(r#"{{"beat_text":"{}"}}"#, "🎸".repeat(33)));
+        assert!(matches!(
+            Request::from_bytes(too_long.as_bytes()),
+            Err(Error::Json(_))
+        ));
+        for noncanonical in [
+            r#"{"beat_text":"\u004cightly"}"#,
+            r#"{"beat_t\u0065xt":"Lightly"}"#,
+            r#"{"pick_stroke":"up","beat_text":"Lightly","tremolo_bar_vibrato":"wide"}"#,
+        ] {
+            assert!(matches!(
+                Request::from_bytes(with_marks(noncanonical).as_bytes()),
+                Err(Error::Invalid("noncanonical operation envelope"))
+            ));
+        }
+        let notes = r#"[[["f","sharp",4],[1,2],["g","flat",5]]]"#;
+        for invalid in [
+            "[]",
+            r#"[[["f","sharp",4],null,null]]"#,
+            r#"[[["f","sharp",4],[1,2],["g","flat",5]],[["e","natural",4],null,null]]"#,
+        ] {
+            let raw = with_marks(r#"{"beat_text":"Lightly"}"#).replacen(notes, invalid, 1);
+            assert!(matches!(
+                Request::from_bytes(raw.as_bytes()),
+                Err(Error::Invalid("placed beat text"))
             ));
         }
     }

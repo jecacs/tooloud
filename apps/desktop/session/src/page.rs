@@ -658,6 +658,7 @@ fn cells<'a>(
                         .collect(),
                     tremolo_bar_vibrato: event.tremolo_bar_vibrato().map(Vibrato::from),
                     pick_stroke: event.pick_stroke().map(Into::into),
+                    beat_text: event.beat_text().cloned(),
                 }
             };
             TimedCell {

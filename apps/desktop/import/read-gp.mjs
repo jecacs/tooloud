@@ -1,7 +1,7 @@
 // Bounded Rust worker adapter for the pinned alphaTab core. The Rust worker
 // identifies the format and supplies a GP5 stream or one checked GPIF
 // payload in a canonical filesystem or stored ZIP. The adapter opens no paths.
-import { Environment, io, meta, Settings } from "@coderline/alphatab/core";
+import { Environment, io, meta, model, Settings } from "@coderline/alphatab/core";
 
 const MAX_INPUT = 16 * 1024 * 1024 + 1024;
 const MAX_OUTPUT = 16 * 1024 * 1024;
@@ -137,6 +137,16 @@ function project(score, mode, evidence) {
   const transitions = evidence === "transitions" || transitionsVibrato;
   const bends = evidence === "bends";
   const pickStroke = evidence === "pickStroke";
+  const paddedBeaming = evidence === "paddedBeaming";
+  const beatText = evidence === "beatText";
+  const annotations = paddedBeaming || beatText;
+  insist(
+    !annotations || (mode === "gpif" && score.tracks.length === 1),
+    "GP annotation evidence requires one GP7 track.",
+  );
+  const annotationOwners = annotations
+    ? { paddedBeaming, beatText, beats: new Set(), notes: new Set(), marked: 0 }
+    : null;
   insist(!writtenVibrato || (mode !== "gp5" && score.tracks.length === 1), "Written GP vibrato requires one track.");
   const vibratoOwners = writtenVibrato ? { beats: new Set(), notes: new Set() } : null;
   insist(!paired || mode === "gpif", "Paired GP requires a GP7 or GP8 score.");
@@ -191,12 +201,16 @@ function project(score, mode, evidence) {
       transitionOwners,
       bendOwners,
       pickOwners,
+      annotationOwners,
     ),
   );
   insist(
     !paired || tracks.some((track) => track.bars[0].secondVoice !== undefined),
     "The paired GP reader needs two occupied original voices on at least one guitar.",
   );
+  if (beatText) {
+    insist(annotationOwners.marked > 0, "The GP reader omitted all written beat text.");
+  }
   if (paired && tracks.length > 1) checkPairedMasterGrid(score.masterBars);
   if (transitionOwners) projectTransitions(transitionOwners, transitionsVibrato);
   for (const { note, projection, location } of tied) {
@@ -317,6 +331,7 @@ function projectTrack(
   transitionOwners,
   bendOwners,
   pickOwners,
+  annotationOwners,
 ) {
   const { masterBars } = score;
   const paired = pairOwners !== null;
@@ -324,7 +339,8 @@ function projectTrack(
   const part = { part: index + 1, staff: 0, voice: 0, measure: 0, element: 0 };
   insist(
     track.index === index &&
-      (!(paired || vibratoOwners || transitionOwners || bendOwners || pickOwners) || track.score === score),
+      (!(paired || vibratoOwners || transitionOwners || bendOwners || pickOwners || annotationOwners) ||
+        track.score === score),
     "The GP reader changed the track order.",
     part,
   );
@@ -345,13 +361,15 @@ function projectTrack(
     "A supported guitar tuning with octave-down written transposition is required.",
     staffLocation,
   );
-  if (pickOwners) {
+  if (pickOwners || annotationOwners) {
     insist(
       [24, 25].includes(track.playbackInfo.program) &&
         staff.capo === 0 &&
         strings === STANDARD_GUITAR.length &&
         STANDARD_GUITAR.every((pitch, index) => staff.tuning[index] === pitch),
-      "The GP reader needs one standard acoustic guitar for pick strokes.",
+      pickOwners
+        ? "The GP reader needs one standard acoustic guitar for pick strokes."
+        : "GP annotation evidence requires one standard acoustic guitar.",
       staffLocation,
     );
   }
@@ -380,7 +398,7 @@ function projectTrack(
         "The GP guitar needs a treble clef with ordinary octave placement.",
         measure,
       );
-      if (paired || vibratoOwners || transitionOwners || bendOwners || pickOwners) {
+      if (paired || vibratoOwners || transitionOwners || bendOwners || pickOwners || annotationOwners) {
         insist(
           master.index === i &&
             master.score === score &&
@@ -445,7 +463,36 @@ function projectTrack(
           measure,
         );
       }
+      const emptyPlaceholder = mode === "gpif" && isBlankPlaceholder(bar, master, voice);
+      const meterTicks = 960 * master.timeSignatureNumerator;
+      if (annotationOwners) {
+        insist(
+          bar.voices.length === 1 &&
+            voice.bar === bar &&
+            voice.beats.length > 0 &&
+            voice.beats.length <= MAX_EDITABLE_EVENTS_PER_BAR &&
+            voice.isRestOnly === voice.beats.every((beat) => beat.notes.length === 0) &&
+            (emptyPlaceholder ? annotationOwners.paddedBeaming : !voice.isEmpty && !bar.isEmpty) &&
+            !master.isAnacrusis &&
+            !master.isRepeatStart &&
+            !master.isRepeatEnd &&
+            !master.isSectionStart &&
+            !master.syncPoints?.length &&
+            bar.sustainPedals.length === 0 &&
+            bar.barLineLeft === 0 &&
+            bar.barLineRight === 0 &&
+            [2, 4].includes(master.timeSignatureNumerator) &&
+            master.timeSignatureNumerator === masterBars[0].timeSignatureNumerator &&
+            master.timeSignatureDenominator === 4 &&
+            master.start === i * meterTicks &&
+            master.calculateDuration() === meterTicks &&
+            bar.keySignatureType === 0,
+          "The GP reader changed the linear measure required for annotation evidence.",
+          measure,
+        );
+      }
       let pickOnset = 0;
+      let annotationOnset = 0;
       const projectVoice = (lane) =>
         lane.beats.map((beat, index) => {
           const location = { ...measure, voice: lane.index + 1, element: index + 1 };
@@ -512,7 +559,7 @@ function projectTrack(
             );
           }
           const ticks =
-            paired || transitionOwners || vibratoOwners || bendOwners || pickOwners
+            paired || transitionOwners || vibratoOwners || bendOwners || pickOwners || annotationOwners
               ? [beat.displayStart, beat.displayDuration, beat.playbackStart, beat.playbackDuration]
               : undefined;
           if (pickOwners) {
@@ -552,6 +599,28 @@ function projectTrack(
               location,
             );
             pickOnset += length;
+          }
+          let text;
+          if (annotationOwners) {
+            text = checkAnnotationBeat(beat, lane, index, strings, emptyPlaceholder, annotationOwners, location);
+            const length = 3840 / beat.duration;
+            insist(
+              ticks[0] === annotationOnset &&
+                ticks[1] === length &&
+                ticks[2] === annotationOnset &&
+                ticks[3] === length,
+              "The GP reader changed the timing of an annotation occurrence.",
+              location,
+            );
+            if (emptyPlaceholder) {
+              insist(
+                beat.dynamics === model.DynamicValue.F,
+                "The GP reader changed the default level of the blank placeholder.",
+                location,
+              );
+            } else {
+              annotationOnset += length;
+            }
           }
           const level = beat.dynamics;
           if (pairedChord) {
@@ -598,8 +667,10 @@ function projectTrack(
           return {
             empty: beat.isEmpty,
             vibrato: vibratoOwners ? { width: beat.vibrato, level, ticks } : undefined,
-            ticks: paired || transitionOwners || bendOwners || pickOwners ? ticks : undefined,
+            ticks:
+              paired || transitionOwners || bendOwners || pickOwners || annotationOwners?.beatText ? ticks : undefined,
             pick: pickOwners ? beat.pickStroke : undefined,
+            beatText: annotationOwners?.beatText ? text : undefined,
             dynamic: paired || ownedDynamic || transitionOwners || bendOwners ? level : undefined,
             base: beat.duration,
             dots: beat.dots,
@@ -609,7 +680,7 @@ function projectTrack(
                 note.isStringed &&
                   note.string >= 1 &&
                   note.string <= strings &&
-                  (!(transitionsVibrato || pickOwners) || Number.isInteger(note.string)),
+                  (!(transitionsVibrato || pickOwners || annotationOwners) || Number.isInteger(note.string)),
                 "A GP note has no valid guitar string.",
                 location,
               );
@@ -673,6 +744,9 @@ function projectTrack(
                   "The GP reader changed the owner or technique of a pick stroke tone.",
                   location,
                 );
+              }
+              if (annotationOwners) {
+                checkAnnotationTone(note, beat, noteIndex, annotationOwners.notes, location);
               }
               const projection = {
                 vibrato: vibratoOwners ? note.vibrato : undefined,
@@ -781,6 +855,7 @@ function projectTrack(
       if (paired && rule) {
         insist(rule.groups.size === 1, "The paired GP reader returned an ambiguous beaming rule.", measure);
       }
+      const paddedRule = annotationOwners?.paddedBeaming ? checkPaddedRule(rule, master, measure) : undefined;
       const projection = {
         meter: [master.timeSignatureNumerator, master.timeSignatureDenominator],
         pickup: master.isAnacrusis,
@@ -789,16 +864,130 @@ function projectTrack(
         repeatStart: master.isRepeatStart,
         repeatCount: master.repeatCount,
         tempo: master.tempoAutomations.map((tempo) => [tempo.value, tempo.ratioPosition]),
-        emptyPlaceholder: mode === "gpif" && isBlankPlaceholder(bar, master, voice) ? true : undefined,
+        emptyPlaceholder: emptyPlaceholder || undefined,
         beats: projectVoice(voice),
         secondVoice: paired && voiceCount === 2 ? projectVoice(bar.voices[1]) : undefined,
-        beamingId: paired && rule ? rule.uniqueId : undefined,
-        beaming: paired && rule ? [...rule.groups.entries()][0] : undefined,
+        beamingId: (paired || paddedRule) && rule ? rule.uniqueId : undefined,
+        beaming: paired && rule ? [...rule.groups.entries()][0] : paddedRule,
       };
       insist(!pickOwners || pickOnset === 3840, "The GP reader changed the length of a pick stroke bar.", measure);
+      insist(
+        !annotationOwners || emptyPlaceholder || annotationOnset === meterTicks,
+        "The GP reader changed the written length of an annotation measure.",
+        measure,
+      );
       return projection;
     }),
   };
+}
+
+function checkPaddedRule(rule, master, location) {
+  const message = "The GP reader omitted or changed the checked beaming rule.";
+  insist(rule?.groups instanceof Map && rule.groups.size === 1, message, location);
+  const [entry] = rule.groups;
+  const [base, groups] = entry;
+  const { timeSignatureNumerator: numerator, timeSignatureDenominator: denominator } = master;
+  insist(
+    [1, 2, 4, 8, 16, 32, 64, 128].includes(base) &&
+      Array.isArray(groups) &&
+      groups.length >= 1 &&
+      groups.length <= 31 &&
+      groups.every((group) => Number.isInteger(group) && group >= 1 && group <= 255) &&
+      groups.reduce((sum, group) => sum + group, 0) * denominator === numerator * base &&
+      rule.timeSignatureNumerator === numerator &&
+      rule.timeSignatureDenominator === denominator &&
+      rule.uniqueId === `${numerator}_${denominator}__${base}_${groups.join("_")}`,
+    message,
+    location,
+  );
+  return entry;
+}
+
+function checkAnnotationBeat(beat, voice, index, strings, blank, owners, location) {
+  insist(
+    beat.voice === voice &&
+      beat.index === index &&
+      beat.isEmpty === blank &&
+      beat.isRest === (beat.notes.length === 0) &&
+      PICK_VALUES.includes(beat.duration) &&
+      beat.dots === 0 &&
+      !beat.hasTuplet &&
+      !beat.slashed &&
+      !beat.deadSlapped &&
+      !beat.vibrato &&
+      !beat.fermata &&
+      !beat.hasWhammyBar &&
+      !beat.isContinuedWhammy &&
+      !beat.slap &&
+      !beat.pop &&
+      !beat.tap &&
+      !beat.golpe &&
+      !beat.rasgueado &&
+      beat.brushType === 0 &&
+      beat.brushDuration === 0 &&
+      beat.pickStroke === 0 &&
+      beat.tremoloPicking === undefined &&
+      beat.fade === 0 &&
+      beat.barreFret === -1 &&
+      beat.barreShape === 0 &&
+      beat.wahPedal === 0 &&
+      beat.crescendo === 0 &&
+      beat.chordId === null &&
+      !beat.isLegatoOrigin &&
+      beat.ottava === 2 &&
+      beat.notes.length <= strings &&
+      new Set(beat.notes.map((note) => note.string)).size === beat.notes.length &&
+      rememberOwner(beat, owners.beats),
+    "The GP reader changed the owner or technique of an annotation occurrence.",
+    location,
+  );
+  insist(Object.hasOwn(beat, "text"), "The GP reader omitted beat text evidence.", location);
+  if (beat.text === null) return "";
+  insist(
+    owners.beatText && beat.notes.length === 1 && validBeatText(beat.text) && ++owners.marked <= 128,
+    "The GP reader returned invalid beat text evidence.",
+    location,
+  );
+  return beat.text;
+}
+
+function validBeatText(value) {
+  // Match BeatText's Rust scalar and whitespace checks without normalizing the value.
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 64 &&
+    [...value].length <= 32 &&
+    !/^\p{White_Space}|\p{White_Space}$/u.test(value) &&
+    !/[<>\p{Cc}\p{Cs}\u2028-\u202e\u2066-\u2069]/u.test(value)
+  );
+}
+
+function checkAnnotationTone(note, beat, index, seen, location) {
+  insist(
+    note.beat === beat &&
+      note.index === index &&
+      note.dynamics === beat.dynamics &&
+      !isTied(note) &&
+      !note.isHarmonic &&
+      !note.hasBend &&
+      !note.isContinuedBend &&
+      !note.isHammerPullOrigin &&
+      !note.isHammerPullDestination &&
+      !note.slideInType &&
+      !note.slideOutType &&
+      !note.vibrato &&
+      !note.isLeftHandTapped &&
+      !note.isTrill &&
+      !note.isLetRing &&
+      !note.isPalmMute &&
+      !note.isDead &&
+      !note.isStaccato &&
+      !note.accentuated &&
+      rememberOwner(note, seen),
+    "The GP reader changed the owner or technique of an annotation tone.",
+    location,
+  );
 }
 
 function rememberOwner(owner, seen) {

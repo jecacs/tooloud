@@ -32,6 +32,7 @@ fn place(notes: Vec<NoteContent>, tremolo_bar_vibrato: Option<FrettedVibrato>) -
         notes,
         tremolo_bar_vibrato,
         pick_stroke: None,
+        beat_text: None,
     }])
 }
 
@@ -309,6 +310,7 @@ fn tie_to_marked_placement_refuses_as_a_core_edit_without_binding_the_operation(
                 notes: vec![content],
                 tremolo_bar_vibrato,
                 pick_stroke: None,
+                beat_text: None,
             },
             Edit::PlaceEvent {
                 voice: voice(),
@@ -318,6 +320,7 @@ fn tie_to_marked_placement_refuses_as_a_core_edit_without_binding_the_operation(
                 notes: vec![content],
                 tremolo_bar_vibrato: None,
                 pick_stroke: None,
+                beat_text: None,
             },
             Edit::AddTie {
                 from: NoteRef::Placed {

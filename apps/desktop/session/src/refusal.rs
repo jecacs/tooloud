@@ -40,6 +40,7 @@ pub(crate) fn refusal(error: &CommandError) -> Refusal {
             tremolo_bar_vibrato_target()
         }
         CommandError::Invalid(StructureError::InvalidPickStroke(_)) => pick_stroke_target(),
+        CommandError::Invalid(StructureError::InvalidBeatText(_)) => beat_text_target(),
         CommandError::Invalid(StructureError::InvalidTransition) => refuse(
             "invalidTransition",
             "This edit would invalidate a written transition. Clear the transition first.",
@@ -111,6 +112,7 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
         Rejection::PlacedArticulationConflictingMarks => conflicting_fretted_marks(),
         Rejection::TremoloBarVibratoTarget => tremolo_bar_vibrato_target(),
         Rejection::PickStrokeTarget => pick_stroke_target(),
+        Rejection::BeatTextTarget => beat_text_target(),
         Rejection::InvalidTie(error) => invalid_tie(error),
         Rejection::TransitionTarget => crate::transitions::target(),
         Rejection::UnknownNote(_) => refuse("unknownNote", "This note is no longer in the score."),
@@ -224,6 +226,13 @@ fn pick_stroke_target() -> Refusal {
     refuse(
         "pickStrokeTarget",
         "A pick stroke needs a written fretted note or chord.",
+    )
+}
+
+fn beat_text_target() -> Refusal {
+    refuse(
+        "beatTextTarget",
+        "Beat text needs a written fretted note or chord.",
     )
 }
 

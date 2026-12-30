@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**30 December 2026 · Keep a blank measure and read a beat instruction.** On Linux, [enter a note in the final blank bar](compatibility/gp-beaming.md) of a GP7 score and Undo. Then [change the fret under a short instruction](compatibility/gp-beat-text.md), Save and reopen to check the text.
+
 **30 December 2026 · Follow a picking pattern.** Open the [GP7 exercise](compatibility/gp-pick-stroke.md) on Linux. Select the first upstroke in TAB and change its fret. The next upstroke stays on the open string. Save and reopen to check all four signs.
 
 **30 December 2026 · Edit a chord on the second guitar.** Open a [two-voice exercise](compatibility/gp-ensemble.md) on Linux. Change one fret, mark the other note **Ghost note** and [export the score](compatibility/score-export.md). Compare the quieter attack in MIDI with the parentheses in MusicXML.

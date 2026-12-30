@@ -173,7 +173,7 @@ fn paired_model_and_generated_xml_keep_positions_spelling_and_roles() {
 #[test]
 fn a_changed_generated_opening_tempo_cannot_prepare() {
     let mut source = Source::new(SourceFormat::GpFamily, "two-voices.gp", EXERCISE);
-    let (mut projection, qualification) =
+    let (mut projection, qualification, _) =
         load(&mut source, EXERCISE, &mut Review::default()).unwrap();
     let altered = projection.xml.replacen(
         "<per-minute>120</per-minute>",
@@ -702,6 +702,7 @@ fn mixed_reader_restores_diagnostics_and_requires_each_associated_tone_once() {
 fn a_reader_that_changes_a_written_rest_is_refused_at_its_place() {
     let (_, inspected, mut scores) = read_pair(&with_rest());
     let rest = || projection::Beat {
+        beat_text: None,
         empty: false,
         base: 8,
         dots: 1,
@@ -758,6 +759,7 @@ fn a_reader_that_changes_a_written_rest_is_refused_at_its_place() {
 
     // Two eighths fill the same time exactly, but the source wrote neither.
     second_lane(&mut scores)[0] = projection::Beat {
+        beat_text: None,
         dots: 0,
         ticks: Some([0, 480, 0, 480]),
         ..rest()

@@ -362,6 +362,7 @@ fn place(notes: Vec<NoteContent>, tremolo_bar_vibrato: Option<FrettedVibrato>) -
         notes,
         tremolo_bar_vibrato,
         pick_stroke: None,
+        beat_text: None,
     }
 }
 

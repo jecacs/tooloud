@@ -1,5 +1,7 @@
 //! Bounded MusicXML 4.0 partwise reader. Unsupported semantic content is diagnosed.
 
+use std::fmt;
+
 use quick_xml::{
     Reader, XmlVersion,
     events::{BytesStart, Event},
@@ -14,14 +16,25 @@ const FIELD_LIMIT: usize = 4096;
 const XML_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 const NORMALIZED_ATTRIBUTE: u8 = 1;
 const MARKED_TEXT: u8 = 2;
+const SCALAR_SPAN: u8 = 4;
+const NON_VERBATIM: u8 = 8;
 
-#[derive(Debug)]
 pub struct Node {
     pub name: String,
     pub children: Vec<Node>,
     attributes: Vec<(String, String)>,
     text: String,
     provenance: u8,
+}
+
+impl fmt::Debug for Node {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Node")
+            .field("name", &self.name)
+            .field("child_count", &self.children.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Node {
@@ -75,6 +88,14 @@ impl Node {
     /// Whether direct markup contributed to or interrupted this node's text.
     pub(super) fn has_marked_text(&self) -> bool {
         self.provenance & MARKED_TEXT != 0
+    }
+
+    /// Exactly one unchanged character-data or CDATA span in a direct leaf.
+    pub(super) fn verbatim_scalar(&self) -> Option<&str> {
+        (self.children.is_empty()
+            && self.attributes.is_empty()
+            && self.provenance & (SCALAR_SPAN | NON_VERBATIM) == SCALAR_SPAN)
+            .then_some(self.text.as_str())
     }
 
     pub fn text(&self) -> &str {
@@ -190,9 +211,21 @@ fn append_text(stack: &mut [Node], text: &str) -> Result<(), Issue> {
     Ok(())
 }
 
-fn mark_text(stack: &mut [Node]) {
+fn record_scalar_span(stack: &mut [Node], unchanged: bool) {
+    if let Some(node) = stack.last_mut() {
+        if !unchanged || node.provenance & SCALAR_SPAN != 0 {
+            node.provenance |= NON_VERBATIM;
+        }
+        node.provenance |= SCALAR_SPAN;
+    }
+}
+
+fn mark_text(stack: &mut [Node], interrupt: bool) {
     if let Some(node) = stack.last_mut() {
         node.provenance |= MARKED_TEXT;
+        if interrupt {
+            node.provenance |= NON_VERBATIM;
+        }
     }
 }
 
@@ -242,20 +275,23 @@ pub fn read_tree(bytes: &[u8]) -> Result<Node, Issue> {
                 attach(&mut stack, &mut root, item)?;
             }
             Event::Text(text) => {
-                let text = text.xml10_content();
-                if text.contains("]]>") {
+                let value = text.xml10_content();
+                record_scalar_span(&mut stack, value.as_ref() == text.as_ref());
+                if value.contains("]]>") {
                     return Err(malformed(
                         "The CDATA closing sequence cannot appear in plain XML text.",
                     ));
                 }
-                append_text(&mut stack, &text)?;
+                append_text(&mut stack, &value)?;
             }
             Event::CData(text) if !stack.is_empty() => {
-                mark_text(&mut stack);
-                append_text(&mut stack, &text.xml10_content())?
+                let value = text.xml10_content();
+                record_scalar_span(&mut stack, value.as_ref() == text.as_ref());
+                mark_text(&mut stack, false);
+                append_text(&mut stack, &value)?
             }
             Event::GeneralRef(reference) if !stack.is_empty() => {
-                mark_text(&mut stack);
+                mark_text(&mut stack, true);
                 let value = match reference.as_ref() {
                     "lt" => '<',
                     "gt" => '>',
@@ -288,7 +324,7 @@ pub fn read_tree(bytes: &[u8]) -> Result<Node, Issue> {
                     return Err(malformed("Only XML 1.0 with UTF-8 encoding is supported."));
                 }
             }
-            Event::Comment(_) => mark_text(&mut stack),
+            Event::Comment(_) => mark_text(&mut stack, true),
             Event::Eof if stack.is_empty() => {
                 return root.ok_or_else(|| malformed("The XML document is empty."));
             }

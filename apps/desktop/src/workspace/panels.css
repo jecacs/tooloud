@@ -205,6 +205,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.inspector .beat-text {
+  white-space: pre-wrap;
+}
+
 .inspector .inspector-project > div:first-child {
   grid-template-columns: minmax(0, 1fr);
   gap: 2px;

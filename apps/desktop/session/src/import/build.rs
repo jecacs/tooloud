@@ -6,14 +6,14 @@ use std::{
 };
 
 use librecompose_project_core::{
-    BarlineEnd, BarlineStart, Capo, Clef, ClefChange, Dynamic, DynamicMark, Event, EventId,
-    Fingering, Fret, FrettedArticulation, FrettedBend, FrettedInstrument, FrettedNote, GraceEvent,
-    GraceEventId, GraceKind, InstrumentAssignment, KeyChange, KeySignature, LocalOffset, Measure,
-    MeasureId, MeasurePosition, Note, NoteContent, NoteId, OrdinaryLength, Part, PartId,
-    PercussionKit, PercussionSound, PercussionSoundId, PickStroke, Project, ProjectId, Rational,
-    RepeatCount, RepeatMarker, Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMap,
-    TempoMark, Tie, TimeSignature, Timeline, Transposition, Tuning, TupletRatio, Voice,
-    VoiceNumber, WrittenTempo, WrittenValue,
+    BarlineEnd, BarlineStart, BeatText, Capo, Clef, ClefChange, Dynamic, DynamicMark, Event,
+    EventId, Fingering, Fret, FrettedArticulation, FrettedBend, FrettedInstrument, FrettedNote,
+    GraceEvent, GraceEventId, GraceKind, InstrumentAssignment, KeyChange, KeySignature,
+    LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteContent, NoteId, OrdinaryLength,
+    Part, PartId, PercussionKit, PercussionSound, PercussionSoundId, PickStroke, Project,
+    ProjectId, Rational, RepeatCount, RepeatMarker, Score, SpelledPitch, Staff, StaffId,
+    StringNumber, TempoMap, TempoMark, Tie, TimeSignature, Timeline, Transposition, Tuning,
+    TupletRatio, Voice, VoiceNumber, WrittenTempo, WrittenValue,
 };
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -26,7 +26,7 @@ use crate::{Base, Pitch, Stop, Value};
 use super::{
     Association, Candidate, DETAIL_LIMIT, Issue, Location, NOTE_LIMIT, Source, SourceFormat,
     gp::{
-        MAX_PROJECTION, bends, dynamics, pair, pick,
+        MAX_PROJECTION, annotations, bends, dynamics, pair, pick,
         ties::{GpTies, proof_error as tie_proof_issue},
         transitions, vibrato,
     },
@@ -82,6 +82,14 @@ pub(in crate::import) struct ScoreData {
 }
 
 impl ScoreData {
+    pub(super) fn has_beat_text(&self) -> bool {
+        self.parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| staff.voices.values().flatten())
+            .any(|event| event.beat_text.is_some())
+    }
+
     pub(super) fn has_pick_stroke(&self) -> bool {
         self.parts
             .iter()
@@ -262,6 +270,13 @@ pub(in crate::import) struct EventData {
         skip_serializing_if = "Option::is_none"
     )]
     pub pick_stroke: Option<PickStroke>,
+    #[serde(
+        default,
+        deserialize_with = "annotations::read_mark",
+        serialize_with = "annotations::write_mark",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub beat_text: Option<BeatText>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -748,6 +763,12 @@ pub(in crate::import) struct GpQualification {
         skip_serializing_if = "Option::is_none"
     )]
     pub written_pick_stroke: Option<pick::Proof>,
+    #[serde(
+        default,
+        deserialize_with = "bends::present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub written_beat_text: Option<annotations::Proof>,
 }
 
 impl GpQualification {
@@ -838,7 +859,8 @@ impl GpQualification {
                 || self.changing_dynamics.is_some()
                 || self.written_vibrato.is_some()
                 || self.written_bends.is_some()
-                || self.written_pick_stroke.is_some())
+                || self.written_pick_stroke.is_some()
+                || self.written_beat_text.is_some())
             .then_some(1),
             self.electric_setup.as_ref(),
             allow_ties,
@@ -1497,6 +1519,7 @@ fn voices(
                     core(Event::chord(event_id, at, value, notes))?
                         .with_tremolo_bar_vibrato(event.tremolo_bar_vibrato.fretted())
                         .with_pick_stroke(event.pick_stroke)
+                        .with_beat_text(event.beat_text)
                 });
             }
         }
@@ -1593,6 +1616,13 @@ pub(in crate::import) fn project(
         ));
     }
     let qualification = candidate.gp_qualification.take();
+    let beat_text_proof = qualification
+        .as_ref()
+        .and_then(|proof| proof.written_beat_text.as_ref());
+    if let Some((proof, qualification)) = beat_text_proof.zip(qualification.as_ref()) {
+        // Validate marks before construction can discard fields on rests or graces.
+        proof.check(&mut data, &candidate.report, qualification)?;
+    }
     let pick_proof = qualification
         .as_ref()
         .and_then(|proof| proof.written_pick_stroke.as_ref());
@@ -1718,6 +1748,9 @@ pub(in crate::import) fn project(
             Ok(()) => Some(proof),
             Err(location) if pick_proof.is_some() => {
                 return Err(pick::proof_issue(location));
+            }
+            Err(location) if beat_text_proof.is_some() => {
+                return Err(annotations::proof_issue(location));
             }
             Err(location) if bend_location.is_some() => {
                 return Err(bends::proof_issue(location));
@@ -2088,6 +2121,12 @@ pub(in crate::import) fn project(
     }
     if pick_proof.is_some() && !candidate.report.editable {
         return Err(pick::proof_issue(None));
+    }
+    if let Some(proof) = beat_text_proof {
+        if !candidate.report.editable {
+            return Err(annotations::proof_issue(None));
+        }
+        proof.check_project(&project)?;
     }
     Ok((project, alloc.associations))
 }

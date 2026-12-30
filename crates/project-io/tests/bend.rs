@@ -31,6 +31,7 @@ fn place(measure: u128, notes: Vec<NoteContent>) -> Intent {
         notes,
         tremolo_bar_vibrato: None,
         pick_stroke: None,
+        beat_text: None,
     }])
 }
 

@@ -9,6 +9,7 @@
 //! new identities are opaque.
 
 mod articulation;
+mod beat_text;
 mod bend;
 mod clips;
 mod copies;

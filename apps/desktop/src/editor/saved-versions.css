@@ -113,6 +113,10 @@
   display: block;
 }
 
+.saved-versions td span {
+  white-space: pre-wrap;
+}
+
 .saved-versions th small {
   margin-block-start: 4px;
   color: var(--muted);

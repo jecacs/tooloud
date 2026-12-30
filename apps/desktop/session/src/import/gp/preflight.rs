@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use librecompose_project_core::{
-    KeySignature, NoteValue, PickStroke, Rational, TimeSignature, TupletRatio, WrittenValue,
+    BeatText, KeySignature, NoteValue, PickStroke, Rational, TimeSignature, TupletRatio,
+    WrittenValue,
 };
 
 use super::super::{
@@ -22,6 +23,7 @@ use super::{
 use crate::Stop;
 use crate::retune::ELECTRIC_HIGHEST_FRET;
 
+mod annotations;
 mod events;
 pub(super) mod references;
 mod track;
@@ -42,6 +44,11 @@ pub(super) struct Gpif {
     pub pick_eligible_fields: bool,
     // Positions of the two conditional beat losses in the original review.
     pub pick_loss_indices: Vec<usize>,
+    pub padded_beaming_loss_indices: Vec<usize>,
+    pub beat_text_loss_indices: Vec<usize>,
+    annotation_fields: bool,
+    text_declarations: usize,
+    exact_beat_text_declarations: bool,
     // Report the static omission only when the mixed container qualifies.
     pub pick_static_sound: Option<Issue>,
     pub has_diagram_catalog: bool,
@@ -121,6 +128,7 @@ impl Gpif {
                 written_transitions: None,
                 written_bends: None,
                 written_pick_stroke: None,
+                written_beat_text: None,
             },
             changing,
         ))
@@ -252,6 +260,7 @@ pub(super) struct Beat {
     pub simple_rhythm: bool,
     pub vibrato: vibrato::Declaration,
     pub pick_stroke: Option<PickStroke>,
+    pub beat_text: Option<BeatText>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -557,7 +566,7 @@ fn read_tracks(
         format == SourceFormat::Gp7,
         &mut mixed,
     );
-    let unresolved_pick = match graph.and_then(|graph| {
+    let (unresolved_pick, unresolved_text) = match graph.and_then(|graph| {
         read_score(
             source,
             &master_bars.children,
@@ -567,7 +576,7 @@ fn read_tracks(
             &mut review,
         )
     }) {
-        Ok(unresolved_pick) => unresolved_pick,
+        Ok(unresolved) => unresolved,
         Err(issue) => {
             if mixed {
                 outer.warnings.append(&mut review.warnings);
@@ -579,9 +588,8 @@ fn read_tracks(
         }
     };
     // Technique qualifications can restore a feature and remove its source
-    // loss. Only a permanent source loss can stand in for an unowned pick.
-    let needs_pick_blocker = unresolved_pick
-        && tracks.iter().all(|track| track.losses.is_empty())
+    // loss. Keep a permanent source loss for unowned pick or text declarations.
+    let no_permanent_loss = tracks.iter().all(|track| track.losses.is_empty())
         && outer
             .losses
             .iter()
@@ -595,10 +603,16 @@ fn read_tracks(
     // A caller drains each review in master order. Keep shared notices once.
     let first = &mut tracks[0].guitar.review;
     review.losses.append(&mut first.losses);
-    if needs_pick_blocker {
+    if unresolved_pick && no_permanent_loss {
         review.losses.push(problem(
             "gpPickStrokeDeclaration",
             "A GP pick stroke declaration is malformed, misplaced or has no written occurrence.",
+        ));
+    }
+    if unresolved_text && !unresolved_pick && no_permanent_loss {
+        review.losses.push(problem(
+            "gpBeatTextDeclaration",
+            "A GP beat text declaration is malformed, misplaced or has no written occurrence.",
         ));
     }
     review.warnings.append(&mut first.warnings);
@@ -613,6 +627,15 @@ fn read_tracks(
                     track
                         .guitar
                         .pick_loss_indices
+                        .push(track.guitar.review.losses.len());
+                }
+                if message == events::BEAT_FIELDS_LOSS
+                    && track.guitar.exact_beat_text_declarations
+                    && track.guitar.annotation_fields
+                {
+                    track
+                        .guitar
+                        .beat_text_loss_indices
                         .push(track.guitar.review.losses.len());
                 }
                 track
@@ -650,7 +673,7 @@ fn read_score<'a>(
     tracks: &mut [track::Track<'a>],
     mut losses: BTreeSet<&'static str>,
     review: &mut Review,
-) -> Result<bool, Issue> {
+) -> Result<(bool, bool), Issue> {
     let ScoreSource {
         root,
         master,
@@ -777,6 +800,7 @@ fn read_score<'a>(
         track.guitar.pickup = pickup;
         track.guitar.bars.reserve(master_bars.len());
     }
+    let candidate = format == SourceFormat::Gp7 && explicit_modern_version && !multipart && !paired;
     let mut master_losses = BTreeMap::new();
     for (index, ((node, staff_bars), tempos)) in master_bars
         .iter()
@@ -789,9 +813,9 @@ fn read_score<'a>(
             ..Location::default()
         };
         let beaming = if mixed {
-            paired_beaming(node).map_err(|issue| issue.at(measure))
+            paired_beaming(node, false).map_err(|issue| issue.at(measure))
         } else if paired {
-            Ok(paired_beaming(node).map_err(|_| pair::ineligible())?)
+            Ok(paired_beaming(node, false).map_err(|_| pair::ineligible())?)
         } else {
             Ok(None)
         };
@@ -808,7 +832,11 @@ fn read_score<'a>(
         for message in bar_losses {
             master_losses.entry(message).or_insert(measure);
         }
-        let beaming = beaming?;
+        let beaming = if candidate {
+            annotations::padded_rule(node, master_bar.meter)
+        } else {
+            beaming?.map(|rule| (rule.base, rule.groups))
+        };
         if paired && (master_bar.minor || master_bar.repeat_start || master_bar.repeat_count != 0) {
             return Err(if mixed {
                 problem(
@@ -977,9 +1005,27 @@ fn read_score<'a>(
         .filter(|beat| beat.pick_stroke.is_some())
         .count();
     let picks_match = pick_declarations == pick_slots;
-    if let [track] = tracks {
+    let text_declarations = if format == SourceFormat::Gp7 {
+        declarations_named(root, &["FreeText"])
+    } else {
+        0
+    };
+    let mut unresolved_text = text_declarations != 0;
+    if let [track] = &mut *tracks {
+        let text_slots = track
+            .checked_beats
+            .values()
+            .filter(|beat| beat.beat_text.is_some())
+            .count();
+        unresolved_text &= text_slots != text_declarations;
+        track.guitar.text_declarations = text_declarations;
+        track.guitar.exact_beat_text_declarations = text_slots != 0 && !unresolved_text;
         track.guitar.exact_pick_declarations = pick_slots != 0 && picks_match;
+        // Pick qualification can remove both of its generic beat losses.
+        // An unowned FreeText elsewhere in the source must keep it in review.
+        track.guitar.pick_eligible_fields &= text_declarations == 0;
         track.guitar.has_competing_pick_techniques = transition_declarations != 0;
+        track.guitar.annotation_fields &= pick_declarations == 0;
         track.guitar.exact_transition_declarations =
             transition_declarations != 0 && transitions_match;
         if matches!(format, SourceFormat::Gp6 | SourceFormat::Gp7) {
@@ -1046,17 +1092,21 @@ fn read_score<'a>(
             ));
         }
     }
-    review.losses.extend(
-        losses
-            .into_iter()
-            .map(|message| problem("gpProfile", message)),
-    );
+    for message in losses {
+        if message == MASTER_FIELDS_LOSS && candidate && tracks[0].guitar.has_padded_grid() {
+            tracks[0]
+                .guitar
+                .padded_beaming_loss_indices
+                .push(review.losses.len());
+        }
+        review.losses.push(problem("gpProfile", message));
+    }
     review.losses.extend(
         master_losses
             .into_iter()
             .map(|(message, location)| problem("gpProfile", message).at(location)),
     );
-    Ok(pick_declarations != 0 && !picks_match)
+    Ok((pick_declarations != 0 && !picks_match, unresolved_text))
 }
 
 fn check_mixed_master(node: &Node, bar: &MasterBar, location: Location) -> Result<(), Issue> {
@@ -1152,7 +1202,13 @@ fn check_mixed_lane(lane: &[Beat], meter: [u8; 2], location: Location) -> Result
         .map_err(|issue| issue.at(location))
 }
 
-fn paired_beaming(node: &Node) -> Result<Option<(u8, Vec<u8>)>, Issue> {
+struct BeamingRule {
+    base: u8,
+    groups: Vec<u8>,
+    padded: bool,
+}
+
+fn paired_beaming(node: &Node, strict: bool) -> Result<Option<BeamingRule>, Issue> {
     let invalid = || {
         problem(
             "gpPairBeaming",
@@ -1167,6 +1223,7 @@ fn paired_beaming(node: &Node) -> Result<Option<(u8, Vec<u8>)>, Issue> {
     };
     if container.has_attributes()
         || !container.text().is_empty()
+        || strict && container.has_marked_text()
         || groups.is_empty()
         || groups.len() > 32
     {
@@ -1184,6 +1241,8 @@ fn paired_beaming(node: &Node) -> Result<Option<(u8, Vec<u8>)>, Issue> {
             || value.name != "Int"
             || !plain_field(value)
             || value.has_marked_text()
+            || strict
+                && (property.has_marked_text() || value.verbatim_scalar() != Some(value.text()))
         {
             return Err(invalid());
         }
@@ -1213,7 +1272,11 @@ fn paired_beaming(node: &Node) -> Result<Option<(u8, Vec<u8>)>, Issue> {
     if prefix.is_empty() {
         return Err(invalid());
     }
-    Ok(Some((base, prefix)))
+    Ok(Some(BeamingRule {
+        base,
+        groups: prefix,
+        padded: padding,
+    }))
 }
 
 fn plain_master_fields(node: &Node) -> Result<bool, Issue> {
@@ -1266,6 +1329,9 @@ fn located(issue: Issue, location: Location) -> Issue {
     }
 }
 
+const MASTER_FIELDS_LOSS: &str =
+    "GP bar markings or navigation beyond ordinary repeats are outside the editable profile.";
+
 struct MasterBar {
     meter: [u8; 2],
     key: i8,
@@ -1292,7 +1358,7 @@ fn read_master_bar(
         node,
         &["Key", "Time", "Bars", "Repeat"],
         losses,
-        "GP bar markings or navigation beyond ordinary repeats are outside the editable profile.",
+        MASTER_FIELDS_LOSS,
         |field| {
             if paired_beaming_checked && field.name == "XProperties" {
                 omit_bar_layout(review, bar_location);

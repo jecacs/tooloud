@@ -11,6 +11,7 @@ export {
 } from "./contract.ts";
 export {
   harmonicTarget,
+  isBeatText,
   isSingleNoteArticulation,
   validHarmonicView,
   validPickingDuration,

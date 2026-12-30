@@ -7,9 +7,9 @@
 use std::{fmt, marker::PhantomData};
 
 use librecompose_project_core::{
-    Alteration, Dynamic, FrettedArticulation, FrettedBend, FrettedVibrato, HarmonicProjection,
-    LocalOffset, NoteValue, PickStroke, Rational, SongMetadata, SpelledPitch, Step, TransitionKind,
-    TupletRatio, ValueError, WrittenValue,
+    Alteration, BeatText, Dynamic, FrettedArticulation, FrettedBend, FrettedVibrato,
+    HarmonicProjection, LocalOffset, NoteValue, PickStroke, Rational, SongMetadata, SpelledPitch,
+    Step, TransitionKind, TupletRatio, ValueError, WrittenValue,
 };
 use serde::de::{
     DeserializeSeed, Error as _, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor,
@@ -1483,6 +1483,13 @@ pub enum Cell {
         /// The written pick stroke shared by this fretted event.
         #[serde(rename = "pickStroke", skip_serializing_if = "Option::is_none")]
         pick_stroke: Option<PickDirection>,
+        /// The literal instruction shared by this fretted event.
+        #[serde(
+            rename = "beatText",
+            skip_serializing_if = "Option::is_none",
+            serialize_with = "serialize_beat_text"
+        )]
+        beat_text: Option<BeatText>,
     },
     Rest {
         event: Name,
@@ -1492,6 +1499,16 @@ pub enum Cell {
     /// Empty time. If an exact gap does not fit a written value, the value
     /// supplies room for drawing and the session still places the caret exactly.
     Space { onset: String, value: Value },
+}
+
+pub(crate) fn serialize_beat_text<S>(
+    text: &Option<BeatText>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    text.as_ref().map(BeatText::as_str).serialize(serializer)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

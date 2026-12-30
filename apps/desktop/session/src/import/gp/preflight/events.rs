@@ -186,6 +186,9 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         let identified = modern::identified(self.format);
         let gpx = self.format == SourceFormat::Gp6;
         let beat_node = source.node;
+        let beat_text = (self.format == SourceFormat::Gp7 && self.explicit_modern_version)
+            .then(|| annotations::read_text(beat_node))
+            .flatten();
         if self.explicit_modern_version && ties::declarations(beat_node, true) != 0 {
             return Err(ties::source_error(
                 "A GP tie marker belongs on an ordinary Note, outside the Beat definition.",
@@ -229,9 +232,14 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                     return false;
                 }
                 if field.name == "Chord" || !gpx && field.name == "Slashed" {
+                    track.guitar.annotation_fields = false;
                     return true;
                 }
                 if !modern::beat(field, track.legacy_bank, beat_vibrato) {
+                    // Keep the original beat loss in order. Only the exact checked
+                    // FreeText declaration may later account for that loss.
+                    track.guitar.annotation_fields &=
+                        field.name == "FreeText" && beat_text.is_some();
                     if field.name == "Properties"
                         && source.pick_stroke.is_some()
                         && modern::beat(field, track.legacy_bank, |property| {
@@ -370,6 +378,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                 && (!notes.is_empty() || beat_node.child("Notes").is_none()),
             notes,
             pick_stroke: source.pick_stroke,
+            beat_text,
             vibrato: Declaration::read(
                 beat_node,
                 properties

@@ -3,9 +3,9 @@
 use std::{collections::BTreeMap, path::Path};
 
 use librecompose_project_core::{
-    CommandService, EventId, FrettedVibrato, MeasurePosition, NoteDescription, NoteId, OperationId,
-    PickStroke, Project, Receipt as CoreReceipt, Request as CoreRequest, SessionId, SpelledPitch,
-    TransitionKind, VoiceSlot, WrittenValue,
+    BeatText, CommandService, EventId, FrettedVibrato, MeasurePosition, NoteDescription, NoteId,
+    OperationId, PickStroke, Project, Receipt as CoreReceipt, Request as CoreRequest, SessionId,
+    SpelledPitch, TransitionKind, VoiceSlot, WrittenValue,
 };
 
 use crate::{
@@ -97,6 +97,8 @@ pub struct WrittenEvent {
     pub tremolo_bar_vibrato: Option<FrettedVibrato>,
     /// Written pick direction shared by this fretted event, if present.
     pub pick_stroke: Option<PickStroke>,
+    /// Written instruction shared by this fretted event, if present.
+    pub beat_text: Option<BeatText>,
 }
 
 /// Exact recovery candidate observed under this writer generation.
@@ -1045,6 +1047,7 @@ fn written_events(
                             notes,
                             tremolo_bar_vibrato: event.tremolo_bar_vibrato(),
                             pick_stroke: event.pick_stroke(),
+                            beat_text: event.beat_text().cloned(),
                         },
                     );
                 }
