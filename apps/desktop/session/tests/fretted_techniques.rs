@@ -996,10 +996,9 @@ mod managed {
             assert_eq!(blocked["kind"], "blocked", "{blocked}");
             assert!(blocked.get("review").is_none());
             let issues = blocked["issues"].as_array().unwrap();
-            assert_eq!(issues.len(), 4);
+            assert_eq!(issues.len(), 3);
             for (issue, (code, count)) in issues.iter().zip([
                 ("artificialHarmonic", 1),
-                ("ghost", 2),
                 ("naturalHarmonic", 1),
                 ("tremoloPicking", 2),
             ]) {

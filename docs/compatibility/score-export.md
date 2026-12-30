@@ -14,6 +14,12 @@ Find both files in **Too Loud Exports** in your home folder. On Linux the first 
 
 Use a local filesystem. On Linux the export directory and the configured project library must be separate locations on the same verified mount. This initial file check can also decline two unrelated directories on separate volumes. If the editor cannot verify the locations, it leaves the destination alone. On macOS, automatic creation is unavailable. The folder must already exist with owner-only permissions (0700). Native Apple Silicon checks are pending.
 
+## Export one quiet chord member
+
+1. In a standard guitar score with no capo, enter a quarter-note chord using open strings 1 and 2. Select string 2 and turn on **Ghost note** in **Playing techniques**.
+2. Open **Song**, choose **Export score…**, and choose **Review export** for MIDI. The review counts one written ghost sign that MIDI omits. Choose **Export file**, then check the first beat in a MIDI reader. String 1 sounds E4 (key 64) at the default velocity 80. String 2 sounds B3 (key 59) at velocity 40. Both end after one quarter note.
+3. Review MusicXML and check its disclosure about quieter playback. Approve the file and open it in a notation reader. The written E5 and B4 share one quarter-note onset. Only B4 on string 2 at fret 0 has a parenthesized notehead. The linked score keeps both original notes and the mark.
+
 ## What goes into the file
 
 The export covers the entire working score, including committed edits since the latest Save. A scratch score can be exported before its first Save. A selection, current page, playback speed, practice loop, mute or solo has no effect on the file. Export leaves the project and Undo history in place. Undo cannot remove a file you exported.
@@ -25,6 +31,7 @@ The export covers the entire working score, including committed edits since the 
 | Repeats | The played visits, including the return to an earlier bar. | Counted repeats and supported first and second endings. |
 | Rests | Elapsed silence. | Authored rests stay distinct from gaps in a voice. |
 | Ties | A held sound over the joined spans. | Matching written connections where the same endpoints can be named on every relevant pass. |
+| Ghost notes | A separate attack plays at half its effective velocity, rounded up to at least 1. The written sign is omitted. | The marked notehead has parentheses. The quieter playback is omitted. |
 
 Try the [two endings](repeat-sections.md) and check the order 1, 2, 1, 3, 4 in MIDI. The XML score has four written bars. With a [bass and a guitar](standard-bass.md), compare the bass at fret 12 of string 4 with the guitar at fret 0 of string 6. Both play E2, on separate channels. Moving only the bass to fret 0 takes it down an octave.
 
@@ -34,7 +41,9 @@ This first profile covers one to eight supported guitar and bass parts with comp
 
 MusicXML uses a single notation staff for each part. To reproduce the stops, set up the same tuning and capo in the receiving program. Frets are relative to the capo. The file omits the separate printed TAB staff, instrument tuning, capo setting and highest fret. Keep the Too Loud project as the editable original. How another application displays a technical fingering and what the Too Loud importer can reopen depend on their respective format support.
 
-Dead strokes, bends, slides, Hammer-ons, Pull-offs, both kinds of vibrato, [ghost notes, harmonics and tremolo picking](fretted-techniques.md) currently prevent this export. The review identifies affected material. Unsupported arrangements and rhythms that cannot be represented exactly also stop the write. A score that opens in the editor can therefore require more work before export. Cancelling leaves the music unchanged.
+Ghost disclosures count each written mark once, including a marked note played several times in a repeat. On the same MIDI part, overlapping notes of the same pitch keep the first attack's velocity and the latest release. The review also counts suppressed attacks. Check the exported MusicXML mark in a notation reader and keep the Too Loud project for further editing.
+
+Dead strokes, bends, slides, Hammer-ons, Pull-offs, both kinds of vibrato, [harmonics and tremolo picking](fretted-techniques.md) prevent export. In a score with a ghost note and one of these techniques, the review reports the technique that blocks writing. Unsupported arrangements and rhythms that cannot be represented exactly also stop the write. Cancelling leaves the music unchanged.
 
 ## If the answer is delayed
 

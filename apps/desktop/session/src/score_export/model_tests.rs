@@ -318,6 +318,68 @@ fn written_mark_limit_charges_each_stored_mark_once_across_repeats() {
 }
 
 #[test]
+fn ghost_counts_written_tones_and_preserves_the_earliest_bar_and_voice() {
+    let timeline = common_bars(2);
+    let first = timeline.measures()[0].id();
+    let timeline = timeline
+        .with_repeat_sections(&[RepeatSection {
+            start: first,
+            kind: RepeatSectionKind::Counted {
+                end: first,
+                times: RepeatCount::TWICE,
+            },
+        }])
+        .unwrap();
+    let ghost = |id, bar, beat| {
+        guitar_note(
+            id,
+            number_at(bar, beat, 1),
+            quarter(),
+            tone((Step::E, Alteration::Natural, 4), 0)
+                .with_articulation(Some(FrettedArticulation::Ghost)),
+        )
+    };
+    let project = project(
+        timeline,
+        [guitar_part(&[
+            (1, vec![ghost(1, 2, 0)]),
+            (2, vec![ghost(2, 1, 1)]),
+            (4, vec![ghost(3, 1, 0)]),
+        ])],
+    );
+    let timeline = project.timeline();
+    let order = checked_order(timeline).unwrap();
+    let visits: Vec<_> = timeline.occurrences().collect();
+    let score = project.score().unwrap();
+    for (format, code) in [
+        (Format::Midi, "ghostNotationOmitted"),
+        (Format::MusicXml, "ghostPlaybackOmitted"),
+    ] {
+        let (_, issues) = checked(&project, format).unwrap();
+        assert_eq!(codes(&issues), [(code, 3, Some(1), Some(1), Some(2))]);
+        let mut budget = Budget {
+            // Three Ghost marks, two repeat boundaries and the default tempo.
+            marks: MAX_ITEMS - 6,
+            ..Budget::default()
+        };
+        check_counts(score, timeline, &order, &visits, format, &mut budget).unwrap();
+        assert_eq!(budget.marks, MAX_ITEMS);
+        assert_eq!((budget.written_notes, budget.performed_notes), (3, 5));
+
+        let mut budget = Budget {
+            marks: MAX_ITEMS - 2,
+            ..Budget::default()
+        };
+        let issue =
+            check_counts(score, timeline, &order, &visits, format, &mut budget).unwrap_err();
+        assert_eq!(
+            codes(&[issue]),
+            [("markLimit", 1, Some(1), Some(1), Some(4))]
+        );
+    }
+}
+
+#[test]
 fn a_conflicting_fret_is_blocked_and_a_completely_silent_score_is_ineligible() {
     let invalid = guitar_note(
         1,

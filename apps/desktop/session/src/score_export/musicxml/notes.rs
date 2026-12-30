@@ -1,10 +1,10 @@
-//! Ordinary notes and rests, with ties checked against written and performed adjacency.
+//! Notes and rests, with ties checked against written and performed adjacency.
 
 use std::collections::{HashMap, HashSet};
 
 use librecompose_project_core::{
-    Alteration, DescribedContent, Event, Fingering, LocalOffset, Measure, NoteDescription, NoteId,
-    NoteValue, Score, SpelledPitch, Step, WrittenValue,
+    Alteration, DescribedContent, Event, Fingering, FrettedArticulation, LocalOffset, Measure,
+    NoteDescription, NoteId, NoteValue, Score, SpelledPitch, Step, WrittenValue,
 };
 
 use super::super::model::{Issue, Source};
@@ -137,7 +137,8 @@ pub(super) fn event(
     }
 
     for (index, note) in event.notes().iter().enumerate() {
-        let (pitch, stop) = tone(description(source, note.id())?)?;
+        let described = description(source, note.id())?;
+        let (pitch, stop) = tone(described)?;
         let marks = ties.0.get(&note.id());
         if marks.is_some() && duplicates.contains(&pitch.midi()) {
             return Err(Issue::new(
@@ -168,6 +169,15 @@ pub(super) fn event(
             marks.write(xml, "tie")?;
         }
         note_value(xml, voice, value)?;
+        if matches!(
+            described.content,
+            DescribedContent::Fretted {
+                articulation: Some(FrettedArticulation::Ghost),
+                ..
+            }
+        ) {
+            xml.push("<notehead parentheses=\"yes\">normal</notehead>")?;
+        }
         xml.push("<notations>")?;
         if let Some(marks) = marks {
             marks.write(xml, "tied")?;

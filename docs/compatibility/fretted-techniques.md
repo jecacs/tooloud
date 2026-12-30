@@ -31,6 +31,8 @@ A pitch-preserving change of string or tuning must keep the actual harmonic as w
 
 Choose **Ghost note** on one member of a chord. Look for parentheses in the staff and TAB. The selected string keeps its pitch and duration. Its preview velocity is half the normal value, rounded up. With the default velocity of 80, it plays at 40. Another string at the same pitch keeps its own attack. A [Dead note](articulation-window.md) instead sounds as an unpitched stroke.
 
+[Export a quiet chord member](score-export.md#export-one-quiet-chord-member) to check the two formats. MIDI preserves the reduced velocity of a separate attack and omits the written sign. Overlapping unisons on the same MIDI part can share the first attack. MusicXML keeps the parentheses on the marked member and omits the playback reduction.
+
 ## Repeat a pick within a note
 
 At 120 quarter notes per minute a quarter lasts half a second. Choose a rate on a single quarter note and listen to one string.
@@ -51,7 +53,7 @@ Use one ordinary fretted tone with a valid stop. Grace notes, rests, ties and sl
 
 Save a version, change the mark and save again. Compare the note on the two versions. On a fresh open, select the marked string in TAB and verify the corresponding staff note. Use a compatible reader for the project and its history. Earlier readers can refuse a saved version or operation that contains one of the new values even if the latest score has since been cleared.
 
-These are local editing and desktop preview tools. An [export review](score-export.md) identifies affected notes before declining MIDI or MusicXML output. Clear unsupported marks on a separate working copy if a simpler file is appropriate. The tools do not add a new imported file profile or a hardware rendering mode.
+Harmonics and tremolo picking are available in the linked editor and desktop preview. An [export review](score-export.md) lists these techniques as blockers in MIDI and MusicXML even when the score also contains exportable ghost notes. Clear unsupported marks on a separate working copy if a simpler file is appropriate.
 
 ## Checks
 

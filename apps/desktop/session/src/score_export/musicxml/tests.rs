@@ -1,9 +1,10 @@
 use librecompose_project_core::{
     Alteration, Capo, Clef, ClefChange, Dynamic, DynamicMark, EventId, Fingering, Fret,
-    FrettedNote, InstrumentAssignment, KeyChange, KeySignature, LocalOffset, MeasurePosition, Note,
-    NoteContent, NoteId, NoteValue, PartId, PerformancePosition, Project, ProjectId, Rational,
-    RepeatCount, RepeatSection, Score, SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber,
-    TempoChange, TempoMap, TempoMark, Tie, Timeline, TupletRatio, Voice, VoiceNumber, WrittenValue,
+    FrettedArticulation, FrettedNote, InstrumentAssignment, KeyChange, KeySignature, LocalOffset,
+    MeasurePosition, Note, NoteContent, NoteId, NoteValue, PartId, PerformancePosition, Project,
+    ProjectId, Rational, RepeatCount, RepeatSection, Score, SessionId, SpelledPitch, Staff,
+    StaffId, Step, StringNumber, TempoChange, TempoMap, TempoMark, Tie, Timeline, TupletRatio,
+    Voice, VoiceNumber, WrittenValue,
 };
 
 use super::super::model::{Format, Prepared, prepare};
@@ -74,6 +75,86 @@ fn export(project: &Project) -> Prepared {
 
 fn xml(export: &Prepared) -> &str {
     std::str::from_utf8(&export.bytes).unwrap()
+}
+
+#[test]
+fn ghost_noteheads_follow_dots_and_time_modification_on_each_marked_chord_member() {
+    let rhythmic_value =
+        WrittenValue::with_tuplet(NoteValue::Eighth, 1, TupletRatio::TRIPLET).unwrap();
+    for (first, second) in [(false, false), (true, false), (false, true), (true, true)] {
+        let member = |note: Note, marked: bool| {
+            let NoteContent::Fretted(fretted) = note.content() else {
+                panic!("expected a fretted chord member");
+            };
+            Note::new(
+                note.id(),
+                NoteContent::Fretted(
+                    fretted.with_articulation(marked.then_some(FrettedArticulation::Ghost)),
+                ),
+            )
+        };
+        let chord = Event::chord(
+            EventId::new(1).unwrap(),
+            at(1, 0, 1),
+            rhythmic_value,
+            [
+                member(tone(1, Step::E, Alteration::Natural, 4, 1, 0), first),
+                member(tone(2, Step::B, Alteration::Natural, 3, 2, 0), second),
+            ],
+        )
+        .unwrap();
+        let staff = staff(1, [voice(1, [chord])])
+            .with_dynamics([DynamicMark::staff(at(1, 0, 1), Dynamic::Fff)])
+            .unwrap();
+        let prepared = export(&project(
+            timeline(&[(4, 4)]),
+            [guitar(staff, Capo::NONE)],
+            &[],
+        ));
+        let body = xml(&prepared);
+        assert!(body.contains("<divisions>2</divisions>"));
+        assert!(body.contains("<octave-change>-1</octave-change>"));
+        assert!(body.contains("<dynamics><fff/></dynamics>"));
+        let notes: Vec<_> = body
+            .split("<note>")
+            .skip(1)
+            .map(|note| note.split_once("</note>").unwrap().0)
+            .collect();
+        let rhythm = "<duration>1</duration><voice>1</voice><type>eighth</type><dot/><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>";
+        let mark = |marked| {
+            if marked {
+                "<notehead parentheses=\"yes\">normal</notehead>"
+            } else {
+                ""
+            }
+        };
+        assert_eq!(
+            notes,
+            [
+                format!(
+                    "<pitch><step>E</step><alter>0</alter><octave>5</octave></pitch>{rhythm}{}<notations><technical><string>1</string><fret>0</fret></technical></notations>",
+                    mark(first)
+                ),
+                format!(
+                    "<chord/><pitch><step>B</step><alter>0</alter><octave>4</octave></pitch>{rhythm}{}<notations><technical><string>2</string><fret>0</fret></technical></notations>",
+                    mark(second)
+                ),
+            ]
+        );
+        let count = u32::from(first) + u32::from(second);
+        if count == 0 {
+            assert!(prepared.issues.is_empty());
+        } else {
+            assert_eq!(prepared.issues.len(), 1);
+            assert_eq!(
+                serde_json::to_value(&prepared.issues[0]).unwrap(),
+                serde_json::json!({
+                    "code":"ghostPlaybackOmitted","count":count,"part":1,"bar":1,"voice":1,
+                    "message":"MusicXML marks ghost notes with parentheses. The file omits their quieter playback."
+                })
+            );
+        }
+    }
 }
 
 #[test]

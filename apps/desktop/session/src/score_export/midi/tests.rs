@@ -394,6 +394,115 @@ fn gates_and_velocity_come_from_the_performed_plan() {
 }
 
 #[test]
+fn ghost_attacks_keep_their_gates_and_only_the_written_marks_count_across_repeats() {
+    let e = tone(1, 0, Step::E, 4);
+    let b = tone(2, 0, Step::B, 3);
+    let ghost = |tone: FrettedNote| tone.with_articulation(Some(FrettedArticulation::Ghost));
+    let chord = |id, e, b| {
+        WrittenEvent::chord(
+            EventId::new(id).unwrap(),
+            at(id, Rational::ZERO),
+            written_quarter(),
+            [note(id * 2 - 1, e), note(id * 2, b)],
+        )
+        .unwrap()
+    };
+    let staff = staff(1, [chord(1, e, ghost(b)), chord(2, ghost(e), b)])
+        .with_dynamics([DynamicMark::staff(at(2, Rational::ZERO), Dynamic::Fff)])
+        .unwrap();
+    let timeline = timeline(&[(4, 4); 2])
+        .with_repeat_sections(&[RepeatSection {
+            start: bar(1),
+            kind: RepeatSectionKind::Counted {
+                end: bar(1),
+                times: RepeatCount::TWICE,
+            },
+        }])
+        .unwrap();
+    let prepared = render(&project(timeline, vec![guitar(1, staff, Capo::NONE)], &[])).unwrap();
+    let (division, tracks) = tracks(&prepared.bytes);
+    assert_eq!(division, 480);
+    assert_eq!((prepared.written_bars, prepared.performed_bars), (2, 3));
+    let mut notes = tracks[1][1..13].to_vec();
+    notes.sort_unstable();
+    assert_eq!(
+        notes,
+        [
+            (0, &[0x90, 59, 40][..]),
+            (0, &[0x90, 64, 80][..]),
+            (480, &[0x80, 59, 0][..]),
+            (480, &[0x80, 64, 0][..]),
+            (1920, &[0x90, 59, 40][..]),
+            (1920, &[0x90, 64, 80][..]),
+            (2400, &[0x80, 59, 0][..]),
+            (2400, &[0x80, 64, 0][..]),
+            (3840, &[0x90, 59, 127][..]),
+            (3840, &[0x90, 64, 64][..]),
+            (4320, &[0x80, 59, 0][..]),
+            (4320, &[0x80, 64, 0][..]),
+        ]
+    );
+    assert_eq!(tracks[1][13..], [(5760, &[0xff, 0x2f, 0][..])]);
+    let omitted = issue_value(&prepared.issues, "ghostNotationOmitted");
+    assert_eq!(
+        omitted,
+        serde_json::json!({
+            "code":"ghostNotationOmitted","count":2,"part":1,"bar":1,"voice":1,
+            "message":"MIDI omits written ghost note signs. A separate ghost attack uses a lower velocity."
+        })
+    );
+}
+
+#[test]
+fn ghost_unisons_keep_the_first_contributors_velocity_and_the_latest_release() {
+    for (first_is_ghost, first_velocity) in [(true, 40), (false, 80)] {
+        let marking = |is_ghost: bool, fretted: FrettedNote| {
+            fretted.with_articulation(is_ghost.then_some(FrettedArticulation::Ghost))
+        };
+        let first = quarter(1, 1, 0, marking(first_is_ghost, tone(1, 0, Step::E, 4)));
+        let later = WrittenEvent::new(
+            EventId::new(2).unwrap(),
+            at(1, Rational::new(1, 2).unwrap()),
+            written_quarter(),
+            note(2, marking(!first_is_ghost, tone(2, 5, Step::E, 4))),
+        )
+        .unwrap();
+        let staff = Staff::new(
+            StaffId::new(1).unwrap(),
+            [
+                Voice::new(VoiceNumber::new(1).unwrap(), [first]).unwrap(),
+                Voice::new(VoiceNumber::new(2).unwrap(), [later]).unwrap(),
+            ],
+        )
+        .unwrap();
+        let prepared = render(&project(
+            timeline(&[(4, 4)]),
+            vec![guitar(1, staff, Capo::NONE)],
+            &[],
+        ))
+        .unwrap();
+        let (division, tracks) = tracks(&prepared.bytes);
+        assert_eq!(division, 480);
+        assert_eq!(
+            &tracks[1][1..],
+            [
+                (0, &[0x90, 64, first_velocity][..]),
+                (720, &[0x80, 64, 0][..]),
+                (1920, &[0xff, 0x2f, 0][..]),
+            ]
+        );
+        let omitted = issue_value(&prepared.issues, "ghostNotationOmitted");
+        assert_eq!(omitted["count"], 1);
+        assert_eq!(omitted["voice"], if first_is_ghost { 1 } else { 2 });
+        let suppressed = issue_value(&prepared.issues, "midiSuppressedAttack");
+        assert_eq!(suppressed["count"], 1);
+        assert_eq!(suppressed["part"], 1);
+        assert_eq!(suppressed["bar"], 1);
+        assert_eq!(suppressed["voice"], 2);
+    }
+}
+
+#[test]
 fn division_prefers_the_default_only_when_the_exact_grid_fits() {
     let score = |denominator| {
         let event = WrittenEvent::new(

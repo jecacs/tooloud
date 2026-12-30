@@ -540,11 +540,18 @@ fn inspect_tone(
             },
             location,
         )?,
-        Some(FrettedArticulation::Ghost) => blockers.add(
-            "ghost",
-            "This export cannot reproduce ghost notes.",
-            location,
-        )?,
+        Some(FrettedArticulation::Ghost) => match format {
+            Format::Midi => issues.add(
+                "ghostNotationOmitted",
+                "MIDI omits written ghost note signs. A separate ghost attack uses a lower velocity.",
+                location,
+            )?,
+            Format::MusicXml => issues.add(
+                "ghostPlaybackOmitted",
+                "MusicXML marks ghost notes with parentheses. The file omits their quieter playback.",
+                location,
+            )?,
+        },
         Some(FrettedArticulation::NaturalHarmonic) => blockers.add(
             "naturalHarmonic",
             "This export cannot reproduce natural harmonics.",

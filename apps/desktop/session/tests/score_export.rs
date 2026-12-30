@@ -207,6 +207,150 @@ fn output(path: &Path, review: &Json, prefix: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn ghost_export_of_an_imported_note_keeps_separate_checked_approvals() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    const SCORE: &[u8] = include_bytes!("../../../../tests/fixtures/import/guitar.musicxml");
+    let sandbox = Sandbox::new();
+    let host = &mut sandbox.host();
+    let opening = open(host, Some(1));
+    let token = ok(
+        host,
+        &json!({"call":"importStart","session":opening["score"]["session"],
+        "revision":opening["score"]["revision"],"name":"guitar.musicxml","generation":"1",
+        "size":SCORE.len()}),
+    )["token"]
+        .clone();
+    ok(
+        host,
+        &json!({"call":"importChunk","token":token,"offset":0,"data":STANDARD.encode(SCORE)}),
+    );
+    ok(host, &json!({"call":"importFinish","token":token}));
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let status = ok(host, &json!({"call":"importStatus","token":token}));
+        match status["state"].as_str() {
+            Some("review") => {
+                assert_eq!(status["report"]["editable"], true, "{status}");
+                break;
+            }
+            Some("parsing") if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(10))
+            }
+            _ => panic!("The one-bar exercise did not reach import review: {status}"),
+        }
+    }
+    let plain = ok(
+        host,
+        &json!({"call":"importAccept","token":token,"operation":operation(1)}),
+    )["page"]
+        .clone();
+    let original =
+        &plain["score"]["parts"][0]["staves"][0]["bars"][0]["voices"][0]["cells"][0]["notes"][0];
+    assert_eq!(original["midi"], 64);
+    let articulation = |enabled| {
+        json!({"do":"edit","edits":[{
+            "do":"setArticulation","note":original["note"],"articulation":"ghost","enabled":enabled
+        }]})
+    };
+    let mut page = plain.clone();
+    for (id, format, extension, prefix, code, message) in [
+        (
+            1,
+            "midi",
+            "mid",
+            b"MThd".as_slice(),
+            "ghostNotationOmitted",
+            "MIDI omits written ghost note signs. A separate ghost attack uses a lower velocity.",
+        ),
+        (
+            6,
+            "musicXml",
+            "musicxml",
+            b"<?xml".as_slice(),
+            "ghostPlaybackOmitted",
+            "MusicXML marks ghost notes with parentheses. The file omits their quieter playback.",
+        ),
+    ] {
+        let before = sandbox.files();
+        let control = request(&page, id, format, "Plain exercise");
+        let plain_review = result(host, &control, "ready");
+        let plain_issues = plain_review["review"]["issues"].as_array().unwrap();
+        assert!(plain_issues.iter().all(|issue| issue["code"] != code));
+        result(host, &cancel(&control), "cancelled");
+        let marked = submit(host, &page, id, articulation(true));
+        let intent = request(&marked, id + 1, format, "Cancelled ghost");
+        let reviewed = result(host, &intent, "ready");
+        let mut expected =
+            vec![json!({"code":code,"count":1,"message":message,"part":1,"bar":1,"voice":1})];
+        expected.extend(plain_issues.iter().cloned());
+        assert_eq!(reviewed["review"]["issues"], json!(expected));
+        let mut forged = reviewed.clone();
+        forged["review"]["issues"][0]["count"] = json!(2);
+        error(host, &approve(&intent, &forged), "operationConflict");
+        forged["review"]["issues"] = json!(plain_issues);
+        error(host, &approve(&intent, &forged), "operationConflict");
+        assert_eq!(result(host, &check(&intent), "ready"), reviewed);
+        assert_eq!(sandbox.files(), before);
+        let cancelled = result(host, &cancel(&intent), "cancelled");
+        assert_eq!(
+            result(host, &approve(&intent, &reviewed), "cancelled"),
+            cancelled
+        );
+        assert_eq!(sandbox.files(), before);
+        assert_eq!(read(host, &marked), marked);
+
+        let intent = request(&marked, id + 2, format, "Marked exercise");
+        let ready = result(host, &intent, "ready");
+        let review = &ready["review"];
+        assert_eq!(review["issues"], reviewed["review"]["issues"]);
+        assert_eq!(sandbox.files(), before);
+        let written = result(host, &approve(&intent, &ready), "written");
+        assert_eq!(&written["review"], review);
+        assert_eq!(result(host, &check(&intent), "written"), written);
+        assert_eq!(result(host, &approve(&intent, &ready), "written"), written);
+        let path = sandbox.exports.join(format!("Marked exercise.{extension}"));
+        let bytes = output(&path, review, prefix);
+        if format == "midi" {
+            assert!(
+                bytes
+                    .windows(8)
+                    .any(|event| event == [0, 0x90, 64, 40, 0x83, 0x60, 0x80, 64])
+            );
+        } else {
+            let xml = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(
+                xml.matches("<notehead parentheses=\"yes\">normal</notehead>")
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(read(host, &marked), marked);
+
+        let before = sandbox.files();
+        let stale_intent = request(&marked, id + 3, format, "Stale ghost");
+        let stale_review = result(host, &stale_intent, "ready");
+        page = submit(host, &marked, id + 1, articulation(false));
+        result(host, &approve(&stale_intent, &stale_review), "stale");
+        let fresh = request(&page, id + 4, format, "Cleared ghost");
+        let unmarked = result(host, &fresh, "ready");
+        assert_eq!(unmarked["review"]["issues"], json!(plain_issues));
+        assert_eq!(
+            unmarked["review"]["sha256"],
+            plain_review["review"]["sha256"]
+        );
+        result(host, &cancel(&fresh), "cancelled");
+        assert_eq!(page["score"]["parts"], plain["score"]["parts"]);
+        assert_eq!(read(host, &page), page);
+        assert_eq!(sandbox.files(), before);
+    }
+}
+
+#[test]
 fn explicit_approval_seals_both_files_and_replays_after_close() {
     let sandbox = Sandbox::new();
     let host = &mut sandbox.host();

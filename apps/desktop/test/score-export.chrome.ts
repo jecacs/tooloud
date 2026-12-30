@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { Locator, Page, Response } from "playwright-core";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import type { ImportAccepted } from "../src/session/protocol.ts";
+import type { ImportAccepted, Page as ScorePage, Submitted } from "../src/session/protocol.ts";
 import type { ScoreExportCall, ScoreExportFormat, ScoreExportResult } from "../src/session/score-export.ts";
 import { Desk, type Window } from "./chrome.ts";
 import { SESSION } from "./rust.ts";
@@ -48,10 +48,11 @@ function gate() {
   return { wait, release };
 }
 
-function session(directory: string) {
+function session(directory: string, library?: string) {
+  const env = { ...process.env, TOO_LOUD_PREVIEW_EXPORTS: directory, TOO_LOUD_PREVIEW_LIBRARY: library };
   const child = spawn(join(SESSION, "target/debug/session-stdio"), ["--preview-namespace", randomUUID()], {
     cwd: SESSION,
-    env: { ...process.env, TOO_LOUD_PREVIEW_EXPORTS: directory },
+    env,
     stdio: ["pipe", "pipe", "inherit"],
   });
   const waiting: { resolve: (line: string) => void; reject: (error: Error) => void }[] = [];
@@ -87,12 +88,12 @@ function session(directory: string) {
 type ExportFilter = (call: ScoreExportCall, forward: () => Promise<string>) => Promise<string | null>;
 
 /** Only this Playwright page receives the private stdio route. Vite never receives the grant. */
-async function openGranted(label: string, filter?: ExportFilter) {
+async function openGranted(label: string, filter?: ExportFilter, library?: string) {
   const directory = join(root, label);
   await mkdir(directory, { mode: 0o700 });
   const window = await desk.open({ width: 1440, height: 900, scale: 2 });
   const { page } = window;
-  let host = session(directory);
+  let host = session(directory, library);
   const exports: ScoreExportCall[] = [];
   const traffic: string[] = [];
   page.once("close", () => void host.close());
@@ -121,7 +122,7 @@ async function openGranted(label: string, filter?: ExportFilter) {
       traffic,
       async restart() {
         await host.close();
-        host = session(directory);
+        host = session(directory, library);
       },
       async close() {
         await page.close();
@@ -341,6 +342,124 @@ test("a one-bar exercise exports both Rust files after explicit review and prese
     }
     expect(traffic.filter((call) => call === "submit" || call === "project")).toEqual(before);
     expect((await readdir(directory)).sort()).toEqual(cases.map(([, , file]) => file).sort());
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await granted.close();
+  }
+});
+
+test("the selected ghost chord member gets format-specific disclosures and real file receipts", async () => {
+  const library = join(root, "ghost-projects");
+  await mkdir(library, { mode: 0o700 });
+  const granted = await openGranted("ghost-exports", undefined, library);
+  const { window, directory, exports, traffic } = granted;
+  const { page } = window;
+  try {
+    const notes = (score: ScorePage) =>
+      score.score.parts[0]?.staves[0]?.bars[0]?.voices[0]?.cells.flatMap((cell) =>
+        cell.kind === "notes" ? cell.notes : [],
+      );
+    await page.getByRole("application", { name: "Score", exact: true }).focus();
+    expect((await window.change("0")).reply.result).toBe("done");
+    const added = await window.change("ArrowDown", "0");
+    expect(added.reply.result).toBe("done");
+    const plain = notes(added.page);
+    expect(plain).toMatchObject([
+      { midi: 64, stop: { string: 1, fret: 0 } },
+      { midi: 59, stop: { string: 2, fret: 0 } },
+    ]);
+    const frets = (await window.frets()).filter(({ text }) => text === "0").sort((a, b) => a.y - b.y);
+    expect(frets).toHaveLength(2);
+    await window.click(frets[1]);
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/session" && response.request().postDataJSON()?.call === "submit",
+      ),
+      button(page, "Ghost note").click(),
+    ]);
+    const marked = await reply<Submitted>(response);
+    expect(marked.reply.result).toBe("done");
+    expect(notes(marked.page)).toEqual([plain?.[0], { ...plain?.[1], articulation: "ghost" }]);
+    await window.settle();
+    const caret = await window.text();
+    const before = traffic.filter((call) => call === "submit" || call === "project");
+    const { opener, dialog, name } = await showExport(window);
+    const cases = [
+      {
+        format: "midi",
+        fileName: "Quiet chord.mid",
+        code: "ghostNotationOmitted",
+        message: "MIDI omits written ghost note signs. A separate ghost attack uses a lower velocity.",
+      },
+      {
+        format: "musicXml",
+        fileName: "Quiet chord.musicxml",
+        code: "ghostPlaybackOmitted",
+        message: "MusicXML marks ghost notes with parentheses. The file omits their quieter playback.",
+      },
+    ] as const;
+    for (const [index, { format, fileName, code, message }] of cases.entries()) {
+      await opener.click();
+      await dialog.getByRole("combobox", { name: "Format", exact: true }).selectOption(format);
+      await name.fill("Quiet chord");
+      const approve = button(dialog, "Export file");
+      expect(await approve.count()).toBe(0);
+      const ready = await requestExport(window, "review", () => button(dialog, "Review export").click());
+      if (ready.kind !== "ready") throw new Error(`Expected ghost export review, received ${ready.kind}.`);
+      expect(ready.format).toBe(format);
+      expect(ready.review.fileName).toBe(fileName);
+      expect(ready.review.issues.filter(({ code }) => code.startsWith("ghost"))).toEqual([
+        { code, message, count: 1, part: 1, bar: 1, voice: 1 },
+      ]);
+      const issues = dialog.getByRole("region", { name: "Changes in the exported file", exact: true });
+      await issues.getByText(message, { exact: true }).waitFor();
+      expect(await issues.getByText("1 occurrence · first in part 1, bar 1, voice 1", { exact: true }).count()).toBe(1);
+      await approve.waitFor();
+      expect(await approve.isEnabled()).toBe(true);
+      expect(await focused(approve)).toBe(false);
+      expect(await button(dialog, "Cancel").isEnabled()).toBe(true);
+      expect(await readdir(directory)).toEqual(cases.slice(0, index).map(({ fileName }) => fileName));
+      await screenshot(page, `ghost-review-${format}.png`);
+
+      const written = await requestExport(window, "write", () => approve.click());
+      expect(written).toEqual({ ...ready, kind: "written" });
+      expect(exports.at(-1)?.action).toEqual({ do: "write", review: ready.review });
+      const bytes = await readFile(join(directory, fileName));
+      expect(bytes.length).toBe(ready.review.bytes);
+      expect(createHash("sha256").update(bytes).digest("hex")).toBe(ready.review.sha256);
+      if (format === "midi") {
+        expect(bytes.subarray(0, 4).toString()).toBe("MThd");
+        expect(bytes.includes(Buffer.from([0, 0x90, 64, 80]))).toBe(true);
+        expect(bytes.includes(Buffer.from([0, 0x90, 59, 40]))).toBe(true);
+      } else {
+        const facts = await page.evaluate((source) => {
+          const xml = new DOMParser().parseFromString(source, "application/xml");
+          return [...xml.querySelectorAll("note:has(pitch)")].map((note) => ({
+            step: note.querySelector("step")?.textContent,
+            octave: note.querySelector("octave")?.textContent,
+            string: note.querySelector("string")?.textContent,
+            fret: note.querySelector("fret")?.textContent,
+            chord: Boolean(note.querySelector("chord")),
+            duration: note.querySelector("duration")?.textContent,
+            head: note.querySelector("notehead[parentheses=yes]")?.textContent ?? null,
+          }));
+        }, bytes.toString("utf8"));
+        expect(facts).toEqual([
+          { step: "E", octave: "5", string: "1", fret: "0", chord: false, duration: "1", head: null },
+          { step: "B", octave: "4", string: "2", fret: "0", chord: true, duration: "1", head: "normal" },
+        ]);
+      }
+      const done = button(dialog, "Done");
+      await done.waitFor();
+      await screenshot(page, `ghost-written-${format}.png`);
+      await done.click();
+      await expect.poll(() => focused(opener)).toBe(true);
+      expect(await window.text()).toBe(caret);
+      expect(await activeTab(page).getAttribute("data-document")).toBe(marked.page.score.session);
+    }
+    expect(traffic.filter((call) => call === "submit" || call === "project")).toEqual(before);
+    expect(await readdir(library)).toEqual([]);
     expect(window.complaints).toEqual([]);
   } finally {
     await granted.close();
