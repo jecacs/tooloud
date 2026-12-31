@@ -229,6 +229,77 @@ test("changes meter with the compact chooser and rejects shortening through a wr
   }
 });
 
+test("can cancel the Host's meter refusal after an empty Redo, save the note, and reopen it", async () => {
+  let window = await desk.open();
+  try {
+    await window.press("End");
+    const { page: written } = await window.change("0");
+    expect(await window.text()).toMatch(/^Bar 1, beat 4,/);
+    const redo = await window.change(window.shortcuts.redo);
+    expect(redo.reply).toMatchObject({ result: "refused", refusal: { message: "There is nothing to redo." } });
+    expect(redo.page).not.toHaveProperty("clipboard");
+    expect(redo.page.score.revision).toBe(written.score.revision);
+    const before = await window.text();
+
+    await choose(window, "Time signature", "2/4");
+    const { body: denied } = await answer<Submitted>(window, "submit", () => action(window, "Apply").click());
+    if (denied.reply.result !== "refused") throw new Error("Missing Host refusal.");
+    expect(denied.reply.refusal.reason).toBe("measureOverflow");
+    expect(await dialog(window).getByRole("alert").innerText()).toBe(denied.reply.refusal.message);
+    expect(denied.page).toMatchObject({
+      score: written.score,
+      lastOperation: written.lastOperation,
+      staff: written.staff,
+      voice: written.voice,
+      scratchDirty: true,
+      canUndo: true,
+      canRedo: false,
+    });
+    expect(await action(window, "Check edit result").count()).toBe(0);
+    await action(window, "Cancel").click();
+    expect(await dialog(window).count()).toBe(0);
+    expect(await window.text()).toBe(before);
+
+    const { body: saved } = await answer<ProjectResult>(
+      window,
+      "project",
+      () => button(window, "Save project").click(),
+      "save",
+    );
+    if (saved.kind !== "saved") throw new Error("Missing saved project.");
+    expect(saved.project.dirty).toBe(false);
+    await button(window, /^Project library,/u).click();
+    const { body: closed } = await answer<ProjectResult>(
+      window,
+      "project",
+      () => button(window, "Close project…").click(),
+      "closeProject",
+    );
+    expect(closed).toMatchObject({ kind: "closed", session: written.score.session });
+    expect(window.complaints).toEqual([]);
+    await window.page.close();
+
+    window = await desk.open();
+    await button(window, "Project library, Unsaved score").click();
+    const { body: reopened } = await answer<ProjectResult>(
+      window,
+      "project",
+      () => button(window, `Open Project ${saved.project.id}`).click(),
+      "open",
+    );
+    if (reopened.kind !== "opened") throw new Error("Missing reopened project.");
+    expect(reopened.id).toBe(saved.project.id);
+    expect(reopened.page.score.session).not.toBe(written.score.session);
+    expect(measure(reopened.page, 1)?.meter).toEqual({ beats: 4, unit: 4 });
+    expect(
+      bar(reopened.page, 1).voices.flatMap(({ cells }) => cells.filter(({ kind }) => kind === "notes")),
+    ).toMatchObject([{ onset: "3", notes: [{ midi: 64, stop: { string: 1, fret: 0 } }] }]);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await window.page.close();
+  }
+});
+
 test("prints a cancellation natural across two visible bars and keeps linked selection through a clef change and reopen", async () => {
   let window = await desk.open({ width: 1440, height: 900 });
   const accidental = (glyph: string) =>

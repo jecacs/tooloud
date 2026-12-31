@@ -97,6 +97,7 @@ import {
   matchesBarContextCaret,
   matchesBarContextProjection,
   meterEnd,
+  sameBarClipboard,
   validBarContextFields,
 } from "./bar-context.ts";
 import {
@@ -1876,7 +1877,7 @@ export class Editor {
               !barContextLaddersAgree(checked, proofPage) ||
               (repeat && !repeatWindowsAgree(checked.score, proofPage.score)) ||
               (needsMatchingReads &&
-                (JSON.stringify(checked.clipboard) !== JSON.stringify(proofPage.clipboard) ||
+                (!sameBarClipboard(checked.clipboard, proofPage.clipboard) ||
                   barContextDirty(checked) !== barContextDirty(proofPage)))
             ) {
               if (submission.answer === answer) submission.answer = null;
@@ -7037,7 +7038,7 @@ function dialogEditAnswer(
       (!origin ||
         !verifiedPlacement() ||
         page.stops[page.caret]?.event !== currentStop(origin).event ||
-        JSON.stringify(page.clipboard) !== JSON.stringify(origin.page.clipboard) ||
+        !sameBarClipboard(page.clipboard, origin.page.clipboard) ||
         JSON.stringify(page.project) !== JSON.stringify(origin.page.project) ||
         JSON.stringify(page.songMetadata) !== JSON.stringify(origin.page.songMetadata) ||
         (!origin.page.project && page.scratchDirty !== origin.page.scratchDirty) ||

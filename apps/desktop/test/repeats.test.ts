@@ -128,6 +128,59 @@ function draft(editor: Editor, tool: RepeatTool = "repeatStart") {
   return basis;
 }
 
+test("an overlapping repeat is a definite Host refusal after empty Redo", async () => {
+  const port = rustPort();
+  const submit = vi.fn(port.submit);
+  const editor = new Editor({ ...port, submit });
+  await editor.open("guitar");
+  await enterFret(editor, 0);
+  const original = draft(editor);
+  expect(await editor.applyRepeat(original, counted, placed)).toEqual({ kind: "applied" });
+  expect(editor.finishRepeat(original)).toBe(true);
+  await editor.perform({ do: "goto", bar: 2 });
+  await editor.perform({ do: "redo" });
+  const before = state(editor);
+  expect(before.page.clipboard).toBeNull();
+  const overlap = draft(editor);
+  expect(overlap.existing).toBeNull();
+  submit.mockClear();
+  expect(await editor.applyRepeat(overlap, { ...counted, end: 2 }, placed)).toEqual({
+    kind: "refused",
+    message: "Choose a span that does not overlap another repeat section.",
+  });
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(state(editor).page).toBe(before.page);
+  expect(currentStop(state(editor))).toEqual(currentStop(before));
+  expect(editor.finishRepeat(overlap)).toBe(true);
+  await editor.perform({ do: "undo" });
+  expect(state(editor).page.score.repeatSections).toBeUndefined();
+  expect(state(editor).page.canUndo).toBe(true);
+});
+
+test("a verified repeat can be recovered from a Host read after an empty Redo and lost receipts", async () => {
+  const port = rustPort();
+  const submit = vi.fn(port.submit);
+  const editor = new Editor({ ...port, submit });
+  await editor.open("guitar");
+  await editor.perform({ do: "redo" });
+  const before = state(editor);
+  expect(before.page.clipboard).toBeNull();
+  const basis = draft(editor);
+  submit.mockClear();
+  submit.mockImplementation(async (...args) => {
+    await port.submit(...args);
+    throw new Error("The repeat acknowledgement was lost.");
+  });
+  expect(await editor.applyRepeat(basis, counted, placed)).toEqual({ kind: "applied" });
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(submit.mock.calls[0]).toEqual(submit.mock.calls[1]);
+  expect(editor.finishRepeat(basis)).toBe(true);
+  expect(state(editor).page.clipboard).toBeUndefined();
+  expect(state(editor).page.score.revision).toBe(String(BigInt(before.page.score.revision) + 1n));
+  expect(state(editor).page.score.repeatSections).toEqual([counted]);
+  expect(currentStop(state(editor))).toEqual(currentStop(before));
+});
+
 test("an alternate repeat changes one revision and keeps the selected written tone through Undo, Redo and clear", async () => {
   const port = rustPort();
   const submit = vi.fn(port.submit);

@@ -150,6 +150,11 @@ export function barContextEdit(basis: BarContextDraft, choice: BarContextChoice)
 
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
+export function sameBarClipboard(left: Page["clipboard"], right: Page["clipboard"]): boolean {
+  if (left == null || right == null) return left == null && right == null;
+  return same(left, right);
+}
+
 function authoredTone({ tieCandidate, transitionCandidate, ...note }: NoteView) {
   return note;
 }
@@ -442,7 +447,7 @@ export function matchesBarContextProjection(
     !provesDirtyState(before, after) ||
     !sameGrid(before, after, edit, end) ||
     !same(before.songMetadata, after.songMetadata) ||
-    (!checkedClipboard && !same(before.clipboard, after.clipboard)) ||
+    (!checkedClipboard && !sameBarClipboard(before.clipboard, after.clipboard)) ||
     before.constantQuarterTempo !== after.constantQuarterTempo ||
     before.staff !== after.staff ||
     after.staff !== edit.staff ||

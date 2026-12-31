@@ -15,7 +15,7 @@ import {
 } from "../src/editor/editor.ts";
 import { CallError } from "../src/session/port.ts";
 import { type Intent, type Page, type PageRequest, PROJECT_REPLY_MS, type Submitted } from "../src/session/protocol.ts";
-import { deferred, enterFret, operation, startManagedRust, state } from "./guitar-test.ts";
+import { deferred, enterFret, operation, requestFor, startManagedRust, state } from "./guitar-test.ts";
 import { type RustPort, startRust } from "./rust.ts";
 
 const placed = () => true;
@@ -43,6 +43,174 @@ async function tail(editor: Editor) {
   for (let beat = 0; beat < 3; beat += 1) await editor.perform({ do: "time", by: 1 });
   expect(currentStop(state(editor))).toMatchObject({ number: 1, onset: "3", event: null });
 }
+
+test.each(["no command", "empty Redo", "empty Clear", "Copy"] as const)(
+  "a real meter refusal after %s keeps the written note and permits a legal correction",
+  async (previous) => {
+    const submit = vi.fn(rust.submit);
+    const editor = new Editor({ ...rust, submit });
+    await editor.open("guitar");
+    for (let beat = 0; beat < 3; beat += 1) await editor.perform({ do: "time", by: 1 });
+    await enterFret(editor, 0);
+    if (previous === "empty Redo") await editor.perform({ do: "redo" });
+    if (previous === "empty Clear") {
+      await editor.perform({ do: "goto", bar: 2 });
+      await editor.bars("clear");
+      await editor.perform({ do: "goto", bar: 1 });
+      await editor.perform({ do: "edge", to: "last" });
+    }
+    if (previous === "Copy") await editor.bars("copy");
+    const before = state(editor);
+    const point = currentStop(before);
+    const note = selectedNote(before);
+    expect(point.onset).toBe("3");
+    expect(note?.stop).toMatchObject({ fret: 0 });
+    if (previous === "Copy") expect(before.page.clipboard).toMatchObject({ count: 1 });
+    else expect(before.page.clipboard).toBe(previous === "no command" ? undefined : null);
+
+    const basis = draft(editor);
+    submit.mockClear();
+    const refusal = await editor.applyBarContext(basis, { kind: "meter", beats: 2, unit: 4 }, placed);
+    const sent = submit.mock.results[0];
+    if (sent?.type !== "return") throw new Error("Missing Host response.");
+    const { reply, page: refused } = await sent.value;
+    if (reply.result !== "refused") throw new Error("The Host did not refuse the shorter bar.");
+    expect(refusal).toEqual({ kind: "refused", message: reply.refusal.message });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(state(editor).page).toBe(before.page);
+    expect(selectedNote(state(editor))).toEqual(note);
+    expect(refused).toMatchObject({
+      score: before.page.score,
+      lastOperation: before.page.lastOperation,
+      staff: before.page.staff,
+      voice: before.page.voice,
+      canUndo: true,
+      canRedo: false,
+    });
+    expect(refused.clipboard).toEqual(before.page.clipboard ?? undefined);
+
+    expect(await editor.applyBarContext(basis, { kind: "meter", beats: 9, unit: 8 }, placed)).toEqual({
+      kind: "applied",
+    });
+    expect(editor.finishBarContext(basis)).toBe(true);
+    expect(state(editor).page.score.revision).toBe(String(BigInt(before.page.score.revision) + 1n));
+    expect(state(editor).page.score.measures[0]?.meter).toEqual({ beats: 9, unit: 8 });
+    expect(state(editor).page.clipboard).toEqual(before.page.clipboard ?? undefined);
+    await editor.perform({ do: "undo" });
+    expect(state(editor).page.score.measures[0]?.meter).toEqual({ beats: 4, unit: 4 });
+    expect(selectedNote(state(editor))).toEqual(note);
+    const live = await rust.read(before.page.score.session, requestFor(state(editor).page));
+    expect(live.clipboard).toEqual(before.page.clipboard ?? undefined);
+  },
+);
+
+test("a real clarinet key refusal after empty Redo releases only that draft", async () => {
+  const submit = vi.fn(rust.submit);
+  const editor = new Editor({ ...rust, submit });
+  await editor.open("clarinet");
+  await editor.perform({ do: "redo" });
+  const before = state(editor);
+  expect(before.page.clipboard).toBeNull();
+  const basis = draft(editor, "key");
+  submit.mockClear();
+  expect(await editor.applyBarContext(basis, { kind: "key", fifths: -7 }, placed)).toEqual({
+    kind: "refused",
+    message: "This instrument cannot represent the concert key for that written signature.",
+  });
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(state(editor).page).toBe(before.page);
+  expect(editor.finishBarContext(basis)).toBe(true);
+});
+
+test("a test-only invalid clef sent to the Host produces a definite refusal after empty Redo", async () => {
+  const submit = vi.fn(async (intent: Intent, request: PageRequest) => {
+    const edit = intent.action.do === "edit" ? intent.action.edits[0] : undefined;
+    // The chooser only offers pitched clefs. Substitute an invalid clef at the transport boundary.
+    if (edit?.do !== "setClef") return rust.submit(intent, request);
+    return rust.submit({ ...intent, action: { do: "edit", edits: [{ ...edit, clef: "percussion" }] } }, request);
+  });
+  const editor = new Editor({ ...rust, submit });
+  await editor.open("guitar");
+  await editor.perform({ do: "redo" });
+  const before = state(editor);
+  expect(before.page.clipboard).toBeNull();
+  const basis = draft(editor, "clef");
+  submit.mockClear();
+  expect(await editor.applyBarContext(basis, { kind: "clef", clef: "alto" }, placed)).toEqual({
+    kind: "refused",
+    message: "Choose one of the six pitched clefs.",
+  });
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(state(editor).page).toBe(before.page);
+  expect(editor.finishBarContext(basis)).toBe(true);
+});
+
+test.each(["null then omitted", "omitted then null", "present vs absent", "changed token", "changed count"] as const)(
+  "two corroborating reads after an inadmissible meter acknowledgement: %s",
+  async (representation) => {
+    let replaceClipboard = false;
+    let replacedReads = 0;
+    const submit = vi.fn(async (...args: Parameters<RustPort["submit"]>) => {
+      const accepted = await rust.submit(...args);
+      // The exact receipt is usable, but its page cannot corroborate the projection.
+      return replaceClipboard ? { ...accepted, page: { ...accepted.page, clipboard: null } } : accepted;
+    });
+    const read = vi.fn(async (...args: Parameters<RustPort["read"]>) => {
+      const page = await rust.read(...args);
+      if (!replaceClipboard) return page;
+      const { clipboard, ...empty } = page;
+      if (!clipboard) throw new Error("Missing the copied bar.");
+      const first = ++replacedReads === 1;
+      switch (representation) {
+        case "null then omitted":
+          return first ? { ...empty, clipboard: null } : empty;
+        case "omitted then null":
+          return first ? empty : { ...empty, clipboard: null };
+        case "present vs absent":
+          return first ? empty : page;
+        case "changed token":
+          return first ? { ...page, clipboard: { ...clipboard, token: operation() } } : page;
+        case "changed count":
+          return first ? { ...page, clipboard: { ...clipboard, count: 2 } } : page;
+      }
+    });
+    const editor = new Editor({ ...rust, submit, read });
+    await tail(editor);
+    await editor.bars("copy");
+    const before = state(editor);
+    expect(before.page.clipboard).toMatchObject({ count: 1 });
+    const basis = draft(editor);
+    submit.mockClear();
+    read.mockClear();
+    replaceClipboard = true;
+
+    const result = await editor.applyBarContext(basis, threeFour, placed);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls[0]).toEqual(read.mock.calls[1]);
+    if (representation === "null then omitted" || representation === "omitted then null") {
+      expect(result).toEqual({ kind: "applied" });
+      expect(state(editor).page.clipboard).toBe(representation === "null then omitted" ? null : undefined);
+    } else {
+      expect(result).toMatchObject({ kind: "uncertain" });
+      expect(state(editor).page).toBe(before.page);
+      expect(editor.finishBarContext(basis)).toBe(false);
+      replaceClipboard = false;
+      expect(await editor.checkBarContext(basis)).toEqual({ kind: "applied" });
+      expect(state(editor).page.clipboard).toEqual(before.page.clipboard);
+    }
+    const first = submit.mock.calls[0];
+    for (const [intent, request] of submit.mock.calls) {
+      expect(intent).toBe(first?.[0]);
+      expect(request).toBe(first?.[1]);
+    }
+    expect(editor.finishBarContext(basis)).toBe(true);
+    expect(state(editor).page.score.revision).toBe(String(BigInt(before.page.score.revision) + 1n));
+    expect(state(editor).page.score.measures[0]?.meter).toEqual({ beats: 3, unit: 4 });
+    expect(currentStop(state(editor)).onset).toBe("2");
+    await editor.perform({ do: "undo" });
+    expect(state(editor).page.score.measures[0]?.meter).toEqual({ beats: 4, unit: 4 });
+  },
+);
 
 test("shortening a bar resolves the expired caret and changes only the target meter and generated empty time", async () => {
   const submit = vi.fn(rust.submit);
@@ -277,6 +445,51 @@ test("a verified authoritative read can recover a lost acknowledgement", async (
   expect(await editor.applyBarContext(basis, threeFour, placed)).toEqual({ kind: "applied" });
   expect(currentStop(state(editor)).onset).toBe("2");
   expect(editor.finishBarContext(basis)).toBe(true);
+});
+
+test("a Host read recovers a shorter bar after empty Redo and both acknowledgements are lost", async () => {
+  const submit = vi.fn(rust.submit);
+  const read = vi.fn(rust.read);
+  const editor = new Editor({ ...rust, submit, read });
+  await tail(editor);
+  await editor.perform({ do: "redo" });
+  const before = state(editor);
+  expect(before.page.clipboard).toBeNull();
+  const revision = String(BigInt(before.page.score.revision) + 1n);
+  const basis = draft(editor);
+  submit.mockClear();
+  read.mockClear();
+  submit.mockImplementation(async (intent, request) => {
+    await rust.submit(intent, request);
+    throw new Error("The edit acknowledgement was lost.");
+  });
+
+  expect(await editor.applyBarContext(basis, threeFour, placed)).toEqual({ kind: "applied" });
+  expect(submit).toHaveBeenCalledTimes(2);
+  const first = submit.mock.calls[0];
+  const retry = submit.mock.calls[1];
+  if (!first || !retry) throw new Error("Missing meter edit deliveries.");
+  expect(retry[0]).toBe(first[0]);
+  expect(retry[1]).toBe(first[1]);
+  expect(read).toHaveBeenCalledExactlyOnceWith(first[0].session, first[1]);
+  const proof = read.mock.results[0];
+  if (proof?.type !== "return") throw new Error("Missing Host read.");
+  const page = await proof.value;
+  expect(page).not.toHaveProperty("clipboard");
+  expect(page.lastOperation).toBe(first[0].operation);
+  expect(state(editor).page.score.revision).toBe(revision);
+  expect(state(editor).page.score.measures[0]?.meter).toEqual({ beats: 3, unit: 4 });
+  expect(currentStop(state(editor))).toMatchObject({ number: 1, onset: "2" });
+  expect(editor.finishBarContext(basis)).toBe(true);
+
+  submit.mockReset();
+  read.mockReset();
+  await editor.perform({ do: "undo" });
+  const restored = state(editor).page;
+  expect(restored.score.revision).toBe(String(BigInt(revision) + 1n));
+  expect(restored.score.measures).toEqual(before.page.score.measures);
+  expect(restored.score.parts).toEqual(before.page.score.parts);
+  expect(restored).toMatchObject({ canUndo: true, canRedo: true });
 });
 
 test("Check consumes a verified late reply and keeps the original meter and placement after timeout", async () => {

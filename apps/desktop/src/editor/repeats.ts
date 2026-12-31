@@ -8,7 +8,7 @@ import {
   validScoreTransitions,
 } from "@too-loud/notation-adapter";
 import type { BarPoint, Edit, Page, RepeatSectionEdit } from "../session/protocol.ts";
-import { barContextDirty } from "./bar-context.ts";
+import { barContextDirty, sameBarClipboard } from "./bar-context.ts";
 
 export type RepeatTool = "repeatStart" | "repeatEnd" | "ending";
 
@@ -174,7 +174,7 @@ export function matchesRepeatProjection(
     after.voice === before.voice &&
     before.stops.some(({ measure, number }) => measure === edit.at.measure && number === edit.at.number) &&
     ((!before.project && !before.tabbed) || dirty === true || (dirty === false && barContextDirty(before) === true)) &&
-    (checkedClipboard || same(before.clipboard, after.clipboard)) &&
+    (checkedClipboard || sameBarClipboard(before.clipboard, after.clipboard)) &&
     before.constantQuarterTempo === after.constantQuarterTempo &&
     same(before.songMetadata, after.songMetadata) &&
     same(writtenParts(original), writtenParts(current))

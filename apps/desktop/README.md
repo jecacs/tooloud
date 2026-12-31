@@ -388,6 +388,8 @@ In **Measures**, choose **Repeat start**, **Repeat end** or **Alternate ending**
 
 Choose a single position, then open a control under **Measures**. The meter changes one bar across all tracks. The key or clef affects the active staff until the next written change of the same kind. [Try 3/4 and 6/8](../../docs/compatibility/bar-context.md) on the same music and count the metronome pulses.
 
+Try changing a 4/4 bar with a note on beat 4 to 2/4. The editor explains why the note would no longer fit. Choose **Cancel** to keep the bar as written and save the score. If the editor says the result is unknown, check the same edit before continuing.
+
 ## Insert blank bars in a chosen meter
 
 Choose a bar or range and open **Bar** → **Insert bars…**. Choose Before or After, the number of bars from 1 to 64 and a time signature. Apply once to insert the entire group on every track. One Undo removes it. [Try two new 9/8 bars](../../docs/compatibility/measure-session.md#insert-several-blank-bars) between existing attacks.
