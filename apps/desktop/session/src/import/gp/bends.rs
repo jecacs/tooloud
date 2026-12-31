@@ -301,14 +301,19 @@ fn present_dynamic<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Dynamic
     DynamicData::deserialize(input).map(Some)
 }
 
-fn canonical_disclosures(program: u8, report: &Report) -> bool {
+fn canonical_disclosures(program: u8, bar_count: usize, report: &Report) -> bool {
     disclosures_match(
         program,
-        report.diagnostics.iter().map(|issue| issue.code.as_str()),
-    ) && report.diagnostics.iter().enumerate().all(|(index, issue)| {
-        report.diagnostics[..index]
+        bar_count,
+        report
+            .diagnostics
             .iter()
-            .all(|previous| previous.code != issue.code)
+            .map(|issue| (issue.code.as_str(), issue.location)),
+    ) && report.diagnostics.iter().enumerate().all(|(index, issue)| {
+        issue.code == "gpBarLayout"
+            || report.diagnostics[..index]
+                .iter()
+                .all(|previous| previous.code != issue.code)
     })
 }
 
@@ -506,7 +511,7 @@ impl Proof {
             || !super::single_guitar_capabilities()
                 .chain([CAPABILITY])
                 .eq(report.capabilities.iter().map(String::as_str))
-            || !canonical_disclosures(self.program, report)
+            || !canonical_disclosures(self.program, self.bars.len(), report)
             || self.format != SourceFormat::Gp7
             || source.format != self.format
             || self.container != Container::Zip

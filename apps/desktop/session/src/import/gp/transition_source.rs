@@ -1,6 +1,6 @@
 //! GPIF transition declarations before the pinned reader resolves any links.
 
-use super::super::{Source, SourceFormat, xml::Node};
+use super::super::{Location, Source, SourceFormat, xml::Node};
 use super::{
     Review,
     preflight::{Bar, Gpif, Note, STANDARD_TUNING, declarations_named},
@@ -93,14 +93,47 @@ pub(super) fn is_technique(code: &str) -> bool {
     matches!(code, "gpSlide" | "gpHammerOnPullOff")
 }
 
-pub(super) fn disclosures_match<'a>(program: u8, codes: impl Iterator<Item = &'a str>) -> bool {
+pub(super) fn disclosures_match<'a>(
+    program: u8,
+    bar_count: usize,
+    issues: impl Iterator<Item = (&'a str, Option<Location>)>,
+) -> bool {
     let mut program_notice = false;
-    for code in codes {
-        match code {
-            "gpMidiProgram" if program == 25 && !program_notice => program_notice = true,
-            "gpTrackLabel" | "gpKeyDisplay" | "gpTuningDisplay" | "gpTempoLabel"
-            | "gpSoundLabel" => {}
+    let mut archive_layout = false;
+    let mut score_layout = false;
+    let mut track_layout = false;
+    let mut staff_layout = false;
+    let mut master_bar_layout = false;
+    let mut track_bar_layout = false;
+    let in_score = |measure| (1..=bar_count).contains(&usize::from(measure));
+    for (code, location) in issues {
+        let scope = location.map(|at| (at.part, at.staff, at.voice, at.measure, at.element));
+        let seen = match (code, scope) {
+            ("gpMidiProgram", _) if program == 25 => &mut program_notice,
+            (
+                "gpTrackLabel" | "gpKeyDisplay" | "gpTuningDisplay" | "gpTempoLabel"
+                | "gpSoundLabel",
+                _,
+            ) => continue,
+            ("gpArchiveLayout", Some((0, 0, 0, 0, 0))) => &mut archive_layout,
+            ("gpScoreLayout", Some((0, 0, 0, 0, 0))) => &mut score_layout,
+            ("gpTrackLayout", Some((1, 0, 0, 0, 0))) => &mut track_layout,
+            ("gpStaffLayout", Some((1, 1, 0, 0, 0))) => &mut staff_layout,
+            // The master review comes first. Staff-bar and beat notices share one track slot.
+            ("gpBarLayout", Some((0, 0, 0, measure, 0)))
+                if in_score(measure) && !track_bar_layout =>
+            {
+                &mut master_bar_layout
+            }
+            ("gpBarLayout", Some((1, 1, 0, measure, 0) | (1, 1, 1, measure, 1..=4)))
+                if in_score(measure) =>
+            {
+                &mut track_bar_layout
+            }
             _ => return false,
+        };
+        if std::mem::replace(seen, true) {
+            return false;
         }
     }
     program_notice == (program == 25)
@@ -128,7 +161,11 @@ pub(super) fn ordinary_track(
         && !track.pickup
         && disclosures_match(
             track.program,
-            review.warnings.iter().map(|issue| issue.code),
+            track.bars.len(),
+            review
+                .warnings
+                .iter()
+                .map(|issue| (issue.code, issue.location)),
         )
 }
 

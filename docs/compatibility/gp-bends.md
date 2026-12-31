@@ -11,6 +11,8 @@ On Linux, choose **Import score…** and select the [two-string exercise](../../
 
 The file must be a versioned GP7 ZIP with one standard six-string acoustic guitar, no capo, one staff and one voice. Use full 4/4 bars of plain quarter notes, chords or written quarter rests. The supported acoustic programs are 24 and 25. The profile requires a major key and uniform dynamics. An explicit opening tempo must be positive. The usual tuning, key and source checks still apply.
 
+A qualifying GP7 file can still open when the review discloses omitted archive, score, track, staff or bar presentation. Review those disclosures before choosing **Open imported score**.
+
 | Shape | What the file must describe |
 | --- | --- |
 | Bend | A rise from zero to a positive height, with optional intermediate timing or a plateau. |

@@ -2,7 +2,11 @@ use std::{sync::atomic::AtomicBool, time::Duration};
 
 use serde_json::{Value, json};
 
+use super::transition_checks::{
+    LABEL_AND_DISPLAY, add_diagnostic, gp7_program_25, layout_proof_rejections,
+};
 use super::*;
+use crate::import::DETAIL_LIMIT;
 
 const BENT: &[u8] =
     include_bytes!("../../../../../tests/fixtures/import/bends/gp7-early-sibling.gp");
@@ -51,6 +55,7 @@ fn reject_wire(wire: &Value, detail: &str) {
 fn reject_candidate(wire: &Value, bytes: &[u8], reason: &str, detail: &str) {
     let prepared = decode(wire, bytes, NAME).unwrap();
     assert!(prepared.project.is_none(), "{detail}");
+    assert!(prepared.associations.is_empty(), "{detail}");
     assert!(!prepared.report.editable, "{detail}");
     assert!(
         prepared
@@ -345,6 +350,78 @@ fn the_host_binds_the_real_worker_proof_to_the_upload_and_owns_the_disclosure() 
 }
 
 #[test]
+fn the_host_checks_layout_disclosures_in_a_real_bend_response() {
+    // Add a plain bar so a repeated master disclosure can name another valid measure.
+    let bytes = gp7_program_25(BENT, true, |xml| {
+        xml.replace(
+            "</MasterBars>",
+            concat!(
+                "<MasterBar><Key><AccidentalCount>1</AccidentalCount><Mode>Major</Mode></Key>",
+                "<Time>4/4</Time><Bars>1</Bars></MasterBar></MasterBars>"
+            ),
+        )
+        .replace(
+            "</Bar></Bars>",
+            r#"</Bar><Bar id="1"><Clef>G2</Clef><Voices>1 -1 -1 -1</Voices></Bar></Bars>"#,
+        )
+        .replace(
+            "</Voice></Voices>",
+            r#"</Voice><Voice id="1"><Beats>4 5 6 7</Beats></Voice></Voices>"#,
+        )
+        .replace(
+            "</Beat></Beats>",
+            concat!(
+                r#"</Beat><Beat id="4"><Rhythm ref="0" /><Notes>0</Notes></Beat>"#,
+                r#"<Beat id="5"><Rhythm ref="0" /></Beat><Beat id="6"><Rhythm ref="0" /></Beat>"#,
+                r#"<Beat id="7"><Rhythm ref="0" /></Beat></Beats>"#
+            ),
+        )
+    });
+    let received = response(&bytes);
+    assert_eq!(received.pointer(PROOF).unwrap()["program"], 25);
+    let valid = decode(&received, &bytes, NAME).unwrap();
+    assert!(
+        valid.report.editable && valid.project.is_some(),
+        "{:?}",
+        valid.report
+    );
+    for (label, wire) in layout_proof_rejections(&received) {
+        reject_candidate(&wire, &bytes, "gpBendProof", label);
+    }
+
+    for code in LABEL_AND_DISPLAY {
+        let mut wire = received.clone();
+        add_diagnostic(&mut wire, "loss", code, None);
+        assert!(
+            decode(&wire, &bytes, NAME).unwrap().report.editable,
+            "{code}"
+        );
+        add_diagnostic(&mut wire, "loss", code, None);
+        reject_candidate(&wire, &bytes, "gpBendProof", code);
+    }
+
+    let mut false_cause = received.clone();
+    false_cause["report"]["diagnostics"][0]["reviewOnlyCause"] = json!(true);
+    reject_candidate(
+        &false_cause,
+        &bytes,
+        "invalidCandidate",
+        "editable report with a cause",
+    );
+
+    let mut malformed = received;
+    malformed["report"]["diagnostics"][0]["location"]
+        .as_object_mut()
+        .unwrap()
+        .remove("element")
+        .unwrap();
+    assert_eq!(
+        decode(&malformed, &bytes, NAME).unwrap_err().reason,
+        "importResponse"
+    );
+}
+
+#[test]
 fn a_full_worker_warning_envelope_cannot_suppress_the_bend_disclosure() {
     let mut canonical = response(BENT);
     let warning = json!({
@@ -371,8 +448,8 @@ fn a_full_worker_warning_envelope_cannot_suppress_the_bend_disclosure() {
         .collect();
     assert_eq!(diagnoses, ["gpTrackLabel", "gpBendPreview"]);
 
-    canonical["report"]["diagnostics"] = json!(vec![warning; 100]);
-    canonical["report"]["losses"] = json!(100);
+    canonical["report"]["diagnostics"] = json!(vec![warning; DETAIL_LIMIT]);
+    canonical["report"]["losses"] = json!(DETAIL_LIMIT);
     canonical["report"]["omitted"] = json!(0);
     reject_candidate(
         &canonical,
@@ -380,6 +457,9 @@ fn a_full_worker_warning_envelope_cannot_suppress_the_bend_disclosure() {
         "gpBendProof",
         "full worker warning envelope",
     );
+    canonical["report"]["omitted"] = json!(1);
+    canonical["report"]["losses"] = json!(DETAIL_LIMIT + 1);
+    reject_candidate(&canonical, BENT, "gpBendProof", "coherent worker elision");
 }
 
 #[test]

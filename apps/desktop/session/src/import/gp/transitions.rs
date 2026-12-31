@@ -442,7 +442,11 @@ impl Proof {
             || report.omitted != 0
             || !disclosures_match(
                 self.program,
-                report.diagnostics.iter().map(|issue| issue.code.as_str()),
+                self.bars.len(),
+                report
+                    .diagnostics
+                    .iter()
+                    .map(|issue| (issue.code.as_str(), issue.location)),
             )
             || self.format != SourceFormat::Gp7
             || source.format != self.format

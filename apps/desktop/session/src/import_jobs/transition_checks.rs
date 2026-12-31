@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 
 use super::*;
-use crate::import::{CANDIDATE_LIMIT, Location, Severity};
+use crate::import::{CANDIDATE_LIMIT, DETAIL_LIMIT, Location, Severity};
 
 const SHIFT: &[u8] =
     include_bytes!("../../../../../tests/fixtures/import/transitions/sibling-shift.gp");
@@ -319,26 +319,48 @@ fn host_binds_the_transition_report_and_proof_to_the_upload_and_zip_carrier() {
     }
 }
 
-fn combined_program_25() -> SourceUpload {
+pub(super) fn gp7_program_25(
+    input: &[u8],
+    with_layout: bool,
+    prepare: impl FnOnce(String) -> String,
+) -> Vec<u8> {
     let path = "Content/score.gpif";
-    let mut source = zip::ZipArchive::new(Cursor::new(COMBINED)).unwrap();
+    let mut source = zip::ZipArchive::new(Cursor::new(input)).unwrap();
     let mut gpif = String::new();
     source
         .by_name(path)
         .unwrap()
         .read_to_string(&mut gpif)
         .unwrap();
-    let edited = gpif.replace("<Program>24</Program>", "<Program>25</Program>");
+    let mut edited = gpif.replacen("<Program>24</Program>", "<Program>25</Program>", 1);
     assert_ne!(edited, gpif);
+    edited = prepare(edited);
+    if with_layout {
+        edited = edited
+            .replacen("<GPIF>", "<GPIF><Score><Title>Layout Exercise</Title></Score>", 1)
+            .replacen("</Track>", "<Color>11 22 33</Color></Track>", 1)
+            .replacen("</Properties></Staff>", "<Name>Layout Exercise Staff</Name></Properties></Staff>", 1)
+            .replacen("</MasterBar>", r#"<XProperties><XProperty id="1124073984"><Double>1.2</Double></XProperty></XProperties></MasterBar>"#, 1)
+            .replacen("</Bar>", r#"<XProperties><XProperty id="1124139520"><Double>1.3</Double></XProperty></XProperties></Bar>"#, 1);
+    }
 
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in [("VERSION", b"7.0".as_slice()), (path, edited.as_bytes())] {
         zip.start_file(name, SimpleFileOptions::default()).unwrap();
         zip.write_all(data).unwrap();
     }
+    if with_layout {
+        zip.start_file("Content/BinaryStylesheet", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&[0]).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn combined_program_25(with_layout: bool) -> SourceUpload {
     SourceUpload {
         name: "sibling-vibrato.gp".to_owned(),
-        bytes: zip.finish().unwrap().into_inner(),
+        bytes: gp7_program_25(COMBINED, with_layout, |xml| xml),
     }
 }
 
@@ -470,7 +492,12 @@ fn refused(source: &SourceUpload, wire: &Value, label: &str, code: &str) -> Prep
     invalid
 }
 
-fn add_diagnostic(wire: &mut Value, severity: &str, code: &str, location: Option<Location>) {
+pub(super) fn add_diagnostic(
+    wire: &mut Value,
+    severity: &str,
+    code: &str,
+    location: Option<Location>,
+) {
     let report = &mut wire["report"];
     let count = if severity == "fatal" {
         "fatal"
@@ -481,6 +508,110 @@ fn add_diagnostic(wire: &mut Value, severity: &str, code: &str, location: Option
     report["diagnostics"].as_array_mut().unwrap().push(json!({
         "severity": severity, "code": code, "message": "Test worker diagnostic.", "location": location
     }));
+}
+
+pub(super) const LABEL_AND_DISPLAY: [&str; 5] = [
+    "gpTrackLabel",
+    "gpKeyDisplay",
+    "gpTuningDisplay",
+    "gpTempoLabel",
+    "gpSoundLabel",
+];
+
+pub(super) fn layout_proof_rejections(received: &Value) -> Vec<(&'static str, Value)> {
+    let rows = received["report"]["diagnostics"].as_array().unwrap();
+    let bar_rows: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| (row["code"] == "gpBarLayout").then_some(index))
+        .collect();
+    let [master, track] = *bar_rows.as_slice() else {
+        panic!("two scoped layout rows: {received}")
+    };
+    assert_eq!(received["score"]["bars"].as_array().unwrap().len(), 2);
+    let mut duplicate_master = received.clone();
+    add_diagnostic(
+        &mut duplicate_master,
+        "loss",
+        "gpBarLayout",
+        Some(Location {
+            measure: 2,
+            ..Location::default()
+        }),
+    );
+    // Both master rows precede the track row, so order alone cannot cause a refusal.
+    duplicate_master["report"]["diagnostics"]
+        .as_array_mut()
+        .unwrap()[master + 1..]
+        .rotate_right(1);
+    let mut rejects = vec![("second master bar layout at measure two", duplicate_master)];
+    for (label, code, location) in [
+        (
+            "second track layout from a rest beat",
+            "gpBarLayout",
+            Some(occurrence(2, 4)),
+        ),
+        ("unknown code", "gpUnknownLayout", Some(Location::default())),
+    ] {
+        let mut wire = received.clone();
+        add_diagnostic(&mut wire, "loss", code, location);
+        rejects.push((label, wire));
+    }
+    for code in [
+        "gpArchiveLayout",
+        "gpScoreLayout",
+        "gpTrackLayout",
+        "gpStaffLayout",
+        "gpMidiProgram",
+    ] {
+        let row = rows.iter().find(|row| row["code"] == code).unwrap();
+        let mut wire = received.clone();
+        add_diagnostic(
+            &mut wire,
+            "loss",
+            code,
+            serde_json::from_value(row["location"].clone()).unwrap(),
+        );
+        rejects.push((code, wire));
+    }
+    for (label, index, location) in [
+        ("wrong master bar scope", master, json!(occurrence(1, 0))),
+        (
+            "ambiguous bar scope",
+            track,
+            json!(Location {
+                part: 0,
+                ..occurrence(1, 1)
+            }),
+        ),
+        ("missing location", master, Value::Null),
+        ("measure zero", master, json!(Location::default())),
+        ("measure outside score", track, json!(occurrence(3, 1))),
+        ("beat zero", track, json!(occurrence(2, 0))),
+        ("beat outside bar", track, json!(occurrence(2, 5))),
+    ] {
+        let mut wire = received.clone();
+        wire["report"]["diagnostics"][index]["location"] = location;
+        rejects.push((label, wire));
+    }
+    for code in [
+        "gpArchiveLayout",
+        "gpScoreLayout",
+        "gpTrackLayout",
+        "gpStaffLayout",
+    ] {
+        let index = rows.iter().position(|row| row["code"] == code).unwrap();
+        let mut wire = received.clone();
+        wire["report"]["diagnostics"][index]["location"] = json!(occurrence(1, 1));
+        rejects.push((code, wire));
+    }
+    let mut reversed = received.clone();
+    reversed["report"]["diagnostics"]
+        .as_array_mut()
+        .unwrap()
+        .swap(master, track);
+    rejects.push(("reversed master and track scopes", reversed));
+    rejects
 }
 
 fn tone_on_string(tones: &mut Value, string: u8) -> &mut Value {
@@ -494,7 +625,10 @@ fn tone_on_string(tones: &mut Value, string: u8) -> &mut Value {
 
 #[test]
 fn host_reconstructs_the_combination_and_checks_both_real_acoustic_programs() {
-    for (source, program, other) in [(combined_upload(), 24, 25), (combined_program_25(), 25, 24)] {
+    for (source, program, other) in [
+        (combined_upload(), 24, 25),
+        (combined_program_25(false), 25, 24),
+    ] {
         let received = combined_control(&source, program);
         for (proof, reason) in [
             (TRANSITION_PROOF, TRANSITION_ERROR),
@@ -528,6 +662,56 @@ fn host_reconstructs_the_combination_and_checks_both_real_acoustic_programs() {
             TRANSITION_ERROR,
         );
     }
+}
+
+#[test]
+fn host_checks_layout_disclosures_in_a_real_combined_response() {
+    let source = combined_program_25(true);
+    let received = combined_control(&source, 25);
+    let decode = |wire: &Value| decode_for(wire, &source.bytes, &source.name);
+    let rows = received["report"]["diagnostics"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["code"] != "gpMidiProgram")
+            .map(|row| row["code"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "gpArchiveLayout",
+            "gpScoreLayout",
+            "gpBarLayout",
+            "gpTrackLayout",
+            "gpStaffLayout",
+            "gpBarLayout"
+        ]
+    );
+    for (label, wire) in layout_proof_rejections(&received) {
+        refused(&source, &wire, label, TRANSITION_ERROR);
+    }
+
+    let mut repeated_labels = received.clone();
+    for code in LABEL_AND_DISPLAY {
+        add_diagnostic(&mut repeated_labels, "loss", code, None);
+        add_diagnostic(&mut repeated_labels, "loss", code, None);
+    }
+    let valid = decode(&repeated_labels).unwrap();
+    assert!(
+        valid.report.editable && valid.project.is_some(),
+        "{:?}",
+        valid.report
+    );
+
+    let mut elided = received.clone();
+    for _ in rows.len()..DETAIL_LIMIT {
+        add_diagnostic(&mut elided, "loss", "gpTrackLabel", None);
+    }
+    elided["report"]["omitted"] = json!(1);
+    elided["report"]["losses"] = json!(DETAIL_LIMIT + 1);
+    refused(
+        &source,
+        &elided,
+        "coherent worker elision",
+        TRANSITION_ERROR,
+    );
 }
 
 #[test]

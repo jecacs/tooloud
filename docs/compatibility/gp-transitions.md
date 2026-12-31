@@ -29,6 +29,8 @@ Play both bars, then undo the width change. Save and reopen. Check both strings 
 
 The supported input is an explicitly identified GP7 ZIP with one standard-tuned six-string acoustic guitar (program 24 or 25), no capo, one staff and one voice. The import review identifies a program setting it leaves behind. Existing key, tempo and guitar setup checks still apply. Use full, linear 4/4 bars with ordinary quarter notes, chords and quarter rests. The next note can start on the following beat of the same bar or on beat 1 immediately after beat 4. A rest or a missing stop on that string breaks the connection. The [editor](fretted-transitions.md#cross-a-bar-line) can also create connections across a change of meter.
 
+A qualifying GP7 file can still open when the review discloses omitted archive, score, track, staff or bar presentation. Review those disclosures before choosing **Open imported score**.
+
 Both stops must be on the same string, at different frets, in consecutive attacks. A Shift or Legato slide can rise or fall. A Hammer-on goes up, a Pull-off goes down. A slide must declare exactly one supported outgoing kind. Hammer-on and Pull-off require both the source and destination declarations. The worker checks those declarations against the reader’s actual links at each written occurrence. The session checks the upload identity, carrier and consistent evidence before installing the score.
 
 A separate note may carry Slight or Wide vibrato, including another string in either chord. The note must be clear of every connection. A vibrato mark on either end of a link or a tremolo-bar gesture anywhere in the connected score keeps this combination out of editing. Files with [vibrato alone](gp-vibrato.md) have their own rhythm and format rules.

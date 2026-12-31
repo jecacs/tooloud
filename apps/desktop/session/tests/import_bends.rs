@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use librecompose_desktop_session::Host;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 
 #[path = "support/gp6_containers.rs"]
@@ -176,6 +177,104 @@ fn preview(host: &mut Host, page: &Value) -> Value {
         host,
         json!({"call":"preview","session":page["score"]["session"],"revision":page["score"]["revision"],"rate":48000}),
     )
+}
+
+#[test]
+fn a_gp7_bend_opens_with_master_and_staff_bar_layout() {
+    let original = fixture!("gp7-rise");
+    let master_scale =
+        r#"<XProperties><XProperty id="1124073984"><Double>1.2</Double></XProperty></XProperties>"#;
+    let staff_scale =
+        r#"<XProperties><XProperty id="1124139520"><Double>1.3</Double></XProperty></XProperties>"#;
+    let xml = change(
+        &gpif(original),
+        "<MasterBar>",
+        &format!("<MasterBar>{master_scale}"),
+    );
+    for (name, styled, location) in [
+        (
+            "staff-scale.gp",
+            change(&xml, "</Bar>", &format!("{staff_scale}</Bar>")),
+            json!({"part":1,"staff":1,"voice":0,"measure":1,"element":0}),
+        ),
+        (
+            "beat-stem.gp",
+            change(
+                &xml,
+                "</Beat>",
+                "<ConcertPitchStemOrientation>Upward</ConcertPitchStemOrientation></Beat>",
+            ),
+            json!({"part":1,"staff":1,"voice":1,"measure":1,"element":1}),
+        ),
+    ] {
+        let bytes = archive(&styled);
+        assert_ne!(bytes, original);
+        let mut host = Host::default();
+        let scratch = open(&mut host);
+        let (token, report) = upload(&mut host, &scratch, 1, name, &bytes);
+        assert_eq!(report["editable"], true, "{name}: {report}");
+        assert_eq!(
+            report["source"],
+            json!({"format":"gp7","version":"7.2","displayName":name,
+                "contentId":format!("sha256:{:x}", Sha256::digest(&bytes))})
+        );
+        assert_eq!(report["fatal"], 0);
+        assert_eq!(report["losses"], 3);
+        assert_eq!(report["omitted"], 0);
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        let expected = [
+            (
+                "gpBarLayout",
+                json!({"part":0,"staff":0,"voice":0,"measure":1,"element":0}),
+            ),
+            ("gpBarLayout", location),
+            (
+                "gpBendPreview",
+                json!({"part":1,"staff":1,"voice":1,"measure":1,"element":1}),
+            ),
+        ];
+        assert_eq!(diagnostics.len(), expected.len());
+        for (row, (code, location)) in diagnostics.iter().zip(expected) {
+            assert_eq!(row["code"], code);
+            assert_eq!(row["location"], location);
+            assert_eq!(row["severity"], "loss");
+            assert!(
+                row.get("reviewOnlyCause")
+                    .is_none_or(|value| value == false)
+            );
+        }
+
+        let page = ok(&mut host, accept(&token, 2))["page"].clone();
+        assert_ne!(scratch["score"]["session"], page["score"]["session"]);
+        assert_eq!(read(&mut host, &scratch), scratch);
+        assert_eq!(read(&mut host, &page), page);
+        let note = tone(&page, 0, 1);
+        let curve = json!([[0, 0], [100, 4]]);
+        assert_eq!(note["bend"], curve);
+        assert_eq!(note["midi"], 67);
+        assert_eq!(
+            note["written"],
+            json!({"step":"G","octave":5,"alteration":0})
+        );
+        assert_eq!(note["stop"], json!({"string":1,"fret":3}));
+        assert_eq!(cells(&page)[0]["onset"], "0");
+        assert_eq!(
+            cells(&page)[0]["value"],
+            json!({"base":"quarter","dots":0,"tuplet":null})
+        );
+        let plan = preview(&mut host, &page);
+        let bends: Vec<_> = plan["holds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|hold| hold.get("bend").is_some())
+            .collect();
+        assert_eq!(bends.len(), 1);
+        assert_eq!(bends[0]["key"], 67);
+        assert_eq!(bends[0]["start"], 0);
+        assert_eq!(bends[0]["end"], 24000);
+        assert_eq!(bends[0]["bend"], curve);
+    }
 }
 
 #[test]
