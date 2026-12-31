@@ -15,6 +15,7 @@ async function show(score: ScoreWindow, width: number, scale: number, voiceFocus
 
 /** Noteheads, or the labels that alphaTab centers on a tab line. */
 const HEAD = /^[\uE0A2-\uE0AA]$/;
+const ACCIDENTAL = /^[\uE260-\uE264]$/;
 const isNote = (text: SVGTextElement) =>
   HEAD.test(text.textContent) || (/^(?:\d+|x)$/.test(text.textContent) && text.style.dominantBaseline === "middle");
 
@@ -27,12 +28,21 @@ function originOf(text: SVGTextElement): DOMPoint {
 let groups: SVGTextElement[][] = [];
 
 /**
- * Sorts the heads and fret numbers into groups. The members of a group lie far
+ * Groups heads, fret numbers and optionally visible accidentals. The members lie far
  * apart, so the ink around one of them is its own. Returns the number of groups.
  */
-function group(reach: number): number {
+function group(reach: number, accidentals = false): number {
   groups = [];
-  for (const text of [...document.querySelectorAll("text")].filter(isNote)) {
+  for (const text of document.querySelectorAll("text")) {
+    if (
+      !isNote(text) &&
+      !(
+        accidentals &&
+        ACCIDENTAL.test(text.textContent) &&
+        text.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+      )
+    )
+      continue;
     const { x, y } = originOf(text);
     const isFar = (other: SVGTextElement) => {
       const origin = originOf(other);

@@ -1,15 +1,19 @@
 import { model, type platform, type rendering } from "@coderline/alphatab/core";
+import { planAccidentals } from "./accidentals.ts";
 import { isSingleNoteArticulation, pickingSlashes } from "./fretted-techniques.ts";
 import type { Drawing } from "./model.ts";
 
-// The pinned renderer exposes the bar factory through the page layout. Attach ink to each
-// real head before the layout measures the chord, including heads in sparse or overlapping voices.
+// The pinned renderer exposes the bar factory through the page layout so we can
+// choose the accidentals and attach technique ink before it measures the chord.
 interface StaffFactory {
+  readonly staffId: string;
   create(renderer: rendering.ScoreRenderer, bar: model.Bar): StaffRenderer;
 }
 
 interface StaffRenderer {
-  getScoreY?(steps: number): number;
+  readonly accidentalHelper?: {
+    applyAccidental(note: model.Note): model.AccidentalType;
+  };
   readonly smuflMetrics: {
     readonly glyphWidths: ReadonlyMap<number, number>;
     readonly glyphHeights: ReadonlyMap<number, number>;
@@ -66,7 +70,7 @@ interface StaffLayout {
 
 export const GHOST_HEAD_PADDING = 4;
 
-export function installTechniqueHeads(renderer: rendering.ScoreRenderer, drawing: Drawing): void {
+export function decorateStaffBars(renderer: rendering.ScoreRenderer, drawing: Drawing): void {
   const marked = new Set<model.Note>();
   const bars = new Set<model.Bar>();
   for (const [note, { view }] of drawing.notes) {
@@ -74,7 +78,8 @@ export function installTechniqueHeads(renderer: rendering.ScoreRenderer, drawing
     marked.add(note);
     bars.add(note.beat.voice.bar);
   }
-  if (!bars.size) return;
+  const signs = planAccidentals(drawing);
+  if (!bars.size && !signs.size) return;
 
   const { layout } = renderer as unknown as { readonly layout: StaffLayout };
   const createSystem = layout.createEmptyStaffSystem;
@@ -82,15 +87,35 @@ export function installTechniqueHeads(renderer: rendering.ScoreRenderer, drawing
     const system = createSystem.call(layout, index);
     for (const staff of system.allStaves) {
       const factory = staff._factory;
+      if (factory.staffId !== "score") continue;
       const decorated: StaffFactory = Object.create(factory);
       decorated.create = (owner, bar) => {
         const body = factory.create(owner, bar);
-        if (body.getScoreY && bars.has(bar)) decorateBar(body, drawing, marked);
+        const barSigns = signs.get(bar);
+        if (barSigns) applyPlannedAccidentals(body, barSigns);
+        if (bars.has(bar)) decorateBar(body, drawing, marked);
         return body;
       };
       staff._factory = decorated;
     }
     return system;
+  };
+}
+
+function applyPlannedAccidentals(
+  { accidentalHelper }: StaffRenderer,
+  signs: ReadonlyMap<model.Note, model.AccidentalType>,
+): void {
+  if (!accidentalHelper || typeof accidentalHelper.applyAccidental !== "function") {
+    throw new Error(
+      "alphaTab 1.9.0 score rendering requires accidentalHelper.applyAccidental. Check the renderer version and adapter.",
+    );
+  }
+  const apply = accidentalHelper.applyAccidental;
+  accidentalHelper.applyAccidental = (note) => {
+    // AlphaTab still registers the native staff steps, ranges and beam geometry.
+    const native = apply.call(accidentalHelper, note);
+    return signs.get(note) ?? native;
   };
 }
 

@@ -7,7 +7,7 @@ import { readGeometry } from "./geometry.ts";
 import { buildDrawing, type Drawing } from "./model.ts";
 import { type EndingRenderer, fitEndings } from "./repeat-ink.ts";
 import { reserveSignSpacing } from "./spacing.ts";
-import { installTechniqueHeads } from "./technique-heads.ts";
+import { decorateStaffBars } from "./technique-heads.ts";
 import { drawTies } from "./ties.ts";
 import { drawTransitions } from "./transitions.ts";
 import { type VoiceInk, voiceInkOf } from "./voice-ink.ts";
@@ -69,7 +69,7 @@ function layOut({ score, width, scale, voiceFocus }: LayoutRequest): Layout {
     }
     const overhang = fitSystems(renderer, drawing, settings);
     reserveSignSpacing(renderer, drawing);
-    installTechniqueHeads(renderer, drawing);
+    decorateStaffBars(renderer, drawing);
     const pieces: Layout["pieces"][number][] = [];
     const systems = new Map<number, number>();
     let size = { width: 0, height: 0 };

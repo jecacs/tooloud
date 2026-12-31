@@ -188,10 +188,13 @@ async function screenshot(name: string) {
   if (evidence) await page.screenshot({ path: join(evidence, name) });
 }
 
-/** Photographs each head and fret number on its own in the current viewport. */
-async function photographInk(scale: number, threshold = 127) {
+/** Photographs each head and fret number, and optionally each visible accidental, in the viewport. */
+async function photographInk(scale: number, threshold = 127, accidentals = false) {
   const reach = 22 * scale;
-  const groups = await page.evaluate((reach) => window.lab.group(reach), reach);
+  const groups = await page.evaluate(([reach, accidentals]) => window.lab.group(reach, accidentals), [
+    reach,
+    accidentals,
+  ] as const);
   const painted: { text: string; box: Box; darkest: number }[] = [];
   for (let index = 0; index < groups; index++) {
     await page.evaluate((index) => window.lab.reveal(index), index);
@@ -484,5 +487,182 @@ test.each([0.75, 1.25, 2])("painted heads and shared string labels follow sparse
         noteAt(layout.geometry, actual.box.x + actual.box.width / 2, actual.box.y + actual.box.height / 2),
       ).toMatchObject({ note: tone.note, event: tone.event, view: tone.view });
     }
+  }
+});
+
+const NATURAL = "\uE261";
+const SHARP = "\uE262";
+const isAccidental = ({ text }: { text: string }) => /^[\uE260-\uE264]$/.test(text);
+
+function staggeredAccidentals(key: number, earlyVoice: number): ScoreWindow {
+  const first = notes("early-event", "0", quarter, fretted("early", key ? "F5" : "F#5", 1, key ? 1 : 2));
+  const third = notes("late-event", "2", quarter, fretted("late", "F5", 1, 1));
+  const voices = Array.from({ length: earlyVoice ? 2 : 1 }, blank);
+  voices[earlyVoice === 2 ? 1 : 0]?.splice(0, 1, first);
+  voices[earlyVoice === 1 ? 1 : 0]?.splice(2, 1, third);
+  return scoreWindow(GUITAR, [{ name: "guitar", clef: "trebleOctaveDown", key, bars: [voices] }]);
+}
+
+function expectStaggeredInk(
+  score: ScoreWindow,
+  layout: Layout,
+  painted: Awaited<ReturnType<typeof photographInk>>,
+  scale: number,
+  key: number,
+): void {
+  expectInkInBoxes(
+    score,
+    layout,
+    painted.filter((glyph) => !isAccidental(glyph)),
+    scale,
+    true,
+  );
+  expectStaggeredSigns(layout, painted.filter(isAccidental), scale, key);
+  const identities = [...layout.geometry.notes]
+    .sort((a, b) => a.view.localeCompare(b.view) || a.box.x - b.box.x)
+    .map(({ view, note, event }) => [view, note, event]);
+  expect(identities, "staggered accidental linked identities by view and position").toEqual([
+    ["staff", "early", "early-event"],
+    ["staff", "late", "late-event"],
+    ["tab", "early", "early-event"],
+    ["tab", "late", "late-event"],
+  ]);
+}
+
+function expectStaggeredSigns(
+  layout: Layout,
+  signs: Awaited<ReturnType<typeof photographInk>>,
+  scale: number,
+  key: number,
+): void {
+  for (const { text, box } of signs) {
+    expect(box.width, text).toBeGreaterThan(0);
+    expect(box.height, text).toBeGreaterThan(0);
+  }
+  const remaining = new Set(signs);
+  const byHead = ["early", "late"].map((id) => {
+    const head = layout.geometry.notes.find(({ note, view }) => note === id && view === "staff")?.box;
+    if (!head) throw new Error(`Missing staff position for ${id}.`);
+    const attached = signs.filter(({ box }) => {
+      const gap = head.x - (box.x + box.width);
+      const vertical = Math.abs(box.y + box.height / 2 - (head.y + head.height / 2));
+      return gap > 0 && gap < 18 * scale && vertical < 3 * scale;
+    });
+    for (const sign of attached) remaining.delete(sign);
+    return attached.map(({ text }) => text);
+  });
+  const keySigns = [...remaining];
+  expect(
+    keySigns.map(({ text }) => text),
+    "key signature ink",
+  ).toEqual(key ? [SHARP] : []);
+  if (key) {
+    const sign = keySigns[0]?.box;
+    const early = layout.geometry.notes.find(({ note, view }) => note === "early" && view === "staff")?.box;
+    if (!sign || !early) throw new Error("Missing the key signature or the first head.");
+    expect(sign.x + sign.width, "key sharp precedes the music").toBeLessThan(early.x);
+  }
+  expect(byHead, "staggered accidental ink at beats 1 and 3").toEqual(key ? [[NATURAL], []] : [[SHARP], [NATURAL]]);
+}
+
+test.each([
+  { name: "G, Voice 2 first", key: 1, earlyVoice: 2 },
+  { name: "G, Voice 1 first", key: 1, earlyVoice: 1 },
+  { name: "G, one voice", key: 1, earlyVoice: 0 },
+  { name: "C, Voice 2 first", key: 0, earlyVoice: 2 },
+  { name: "C, Voice 1 first", key: 0, earlyVoice: 1 },
+])("paints a staggered accidental in $name", async ({ key, earlyVoice }) => {
+  const score = staggeredAccidentals(key, earlyVoice);
+  expect(
+    await page.evaluate(() =>
+      [...document.fonts].some(({ family, status }) => family === "Bravura" && status === "loaded"),
+    ),
+  ).toBe(true);
+  for (const [width, scale] of [
+    [800, 1],
+    [600, 1.25],
+  ] as const) {
+    const layout = await show(score, width, scale);
+    await page.setViewportSize({ width: Math.ceil(layout.width), height: Math.ceil(layout.height) });
+    expectStaggeredInk(score, layout, await photographInk(scale, 127, true), scale, key);
+  }
+});
+
+test("the staggered accidental ink check rejects a missing or hidden natural", async () => {
+  const key = 1;
+  const scale = 1;
+  const score = staggeredAccidentals(key, 2);
+  for (const change of ["hide", "remove"] as const) {
+    const layout = await show(score, 800, scale);
+    await page.setViewportSize({ width: Math.ceil(layout.width), height: Math.ceil(layout.height) });
+    const natural = page.locator("#host svg g.at text").filter({ hasText: NATURAL });
+    await expect(natural.count()).resolves.toBe(1);
+    await natural.evaluate((element, change) => {
+      if (change === "hide") (element as SVGTextElement).style.visibility = "hidden";
+      else element.remove();
+    }, change);
+    const painted = await photographInk(scale, 127, true);
+    expectInkInBoxes(
+      score,
+      layout,
+      painted.filter((glyph) => !isAccidental(glyph)),
+      scale,
+      true,
+    );
+    expect(() => expectStaggeredSigns(layout, painted.filter(isAccidental), scale, key)).toThrow(
+      "staggered accidental ink at beats 1 and 3",
+    );
+  }
+  const restored = await show(score, 800, scale);
+  expectStaggeredInk(score, restored, await photographInk(scale, 127, true), scale, key);
+});
+
+test("the staggered accidental check rejects a mislabeled event on a painted fret", async () => {
+  const key = 1;
+  const scale = 1;
+  const score = staggeredAccidentals(key, 2);
+  const layout = await show(score, 800, scale);
+  await page.setViewportSize({ width: Math.ceil(layout.width), height: Math.ceil(layout.height) });
+  const painted = await photographInk(scale, 127, true);
+  const mislabeled: Layout = {
+    ...layout,
+    geometry: {
+      ...layout.geometry,
+      notes: layout.geometry.notes.map((row) =>
+        row.view === "tab" && row.note === "early" ? { ...row, event: "late-event" } : row,
+      ),
+    },
+  };
+  expect(() => expectStaggeredInk(score, mislabeled, painted, scale, key)).toThrow(
+    "staggered accidental linked identities by view and position",
+  );
+  expectStaggeredInk(score, layout, painted, scale, key);
+});
+
+test("keeps the staggered accidental planner's shared unison sign dark under either voice focus", async () => {
+  const scale = 1;
+  const score = scoreWindow(GUITAR, [
+    {
+      name: "guitar",
+      clef: "trebleOctaveDown",
+      key: 1,
+      bars: [
+        [
+          [notes("first-event", "0", quarter, fretted("first", "F5", 1, 1)), space("1", quarter)],
+          [notes("second-event", "0", quarter, fretted("second", "F5", 2, 6)), space("1", quarter)],
+        ],
+      ],
+    },
+  ]);
+  const neutral = await show(score, 800, scale);
+  await page.setViewportSize({ width: Math.ceil(neutral.width), height: Math.ceil(neutral.height) });
+  for (const voice of [1, 2]) {
+    const focused = await show(score, 800, scale, { staff: "guitar", voice });
+    expect(focused.geometry).toEqual(neutral.geometry);
+    const signs = (await photographInk(scale, 220, true)).filter(({ text }) => text === NATURAL);
+    expect(signs).toHaveLength(1);
+    expect(signs[0]?.box.width).toBeGreaterThan(0);
+    expect(signs[0]?.box.height).toBeGreaterThan(0);
+    expect(signs[0]?.darkest).toBeLessThan(72);
   }
 });

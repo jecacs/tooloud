@@ -399,6 +399,8 @@ node tests/renderer-comparison/compare.ts /tmp/renderer-comparison
 
 Each of these names was taken away once, as an update might do. The tests of the adapter alone notice it every time: one fails without `_placeAttribution`, two without `x`, and at least eight without any other name.
 
+The [staff accidental adapter](staff-accidentals.md) also uses the private `createEmptyStaffSystem` and `staff._factory` hooks to reach the score body's `accidentalHelper.applyAccidental` before glyph measurement. Run the [cross-voice accidental regression](../../packages/notation-adapter/test/accidentals.test.ts) and [painted drawing checks](../../packages/notation-adapter/test/drawing.chrome.ts) when upgrading the renderer.
+
 ### What holds it
 
 | Where | What it checks |
