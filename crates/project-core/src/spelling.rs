@@ -9,9 +9,8 @@ use crate::{Alteration, SpelledPitch, Step, ValueError};
 /// A key signature, counted in fifths: sharps positive, flats negative.
 ///
 /// G major and E minor have one sharp, `1`. F major has one flat, `-1`. The
-/// key signature is the smallest context that decides how to spell a pitch
-/// chosen by number. The score does not store keys yet, so the caller passes
-/// the key in effect at the note. The policy spells sounding pitches, so this
+/// key signature guides pitches chosen by number. The caller passes the
+/// key in effect at the note. The policy spells sounding pitches, so this
 /// is the concert key. For guitar, written an octave above its sound, the
 /// concert key and the written key are the same.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -39,13 +38,15 @@ impl KeySignature {
     /// Spells a MIDI note number deterministically.
     ///
     /// A pitch of the key's scale takes the key's spelling, so F♯ in G major
-    /// and E♯ in C♯ major. Another white key stays natural. Another black key
-    /// is raised from below in C major and sharp keys, and lowered from above
-    /// in flat keys. Returns `None` above MIDI 127.
+    /// and E♯ in C♯ major. A chromatic pitch can use the relative minor's
+    /// raised seventh when it takes at most a single accidental. Other
+    /// chromatic pitches keep the signature's ordinary sharp or flat
+    /// preference. Returns `None` above MIDI 127.
     pub fn spell(self, midi: u8) -> Option<SpelledPitch> {
         let pitch_class = i32::from(midi).rem_euclid(12);
         let (step, alteration) = self
             .scale_spelling(pitch_class)
+            .or_else(|| self.raised_seventh(pitch_class))
             .unwrap_or_else(|| self.chromatic_spelling(pitch_class));
         SpelledPitch::from_midi(step, alteration, midi)
     }
@@ -59,6 +60,18 @@ impl KeySignature {
             .find(|(step, alteration)| {
                 (step.semitones() + alteration.semitones()).rem_euclid(12) == pitch_class
             })
+    }
+
+    fn raised_seventh(self, pitch_class: i32) -> Option<(Step, Alteration)> {
+        let degree = (4 + 4 * i32::from(self.fifths)).rem_euclid(7);
+        let step = Step::ALL[degree as usize];
+        let alteration = match self.alteration_of(step) {
+            Alteration::Flat => Alteration::Natural,
+            Alteration::Natural => Alteration::Sharp,
+            _ => return None,
+        };
+        ((step.semitones() + alteration.semitones()).rem_euclid(12) == pitch_class)
+            .then_some((step, alteration))
     }
 
     /// Returns the alteration that the signature gives a step.
@@ -160,12 +173,12 @@ mod tests {
     }
 
     #[test]
-    fn f_major_spells_its_scale_and_lowers_other_black_keys() {
+    fn one_flat_keeps_scale_and_spells_the_raised_seventh_of_d_minor() {
         assert_eq!(
             middle_octave(key(-1)),
             [
                 p(Step::C, Natural, 4),
-                p(Step::D, Flat, 4),
+                p(Step::C, Sharp, 4),
                 p(Step::D, Natural, 4),
                 p(Step::E, Flat, 4),
                 p(Step::E, Natural, 4),
@@ -178,6 +191,14 @@ mod tests {
                 p(Step::B, Natural, 4),
             ]
         );
+    }
+
+    #[test]
+    fn two_flats_spell_the_raised_seventh_of_g_minor() {
+        let spelled = middle_octave(key(-2));
+        assert_eq!(spelled[6], p(Step::F, Sharp, 4));
+        assert_eq!(spelled[7], p(Step::G, Natural, 4));
+        assert_eq!(spelled[10], p(Step::B, Flat, 4));
     }
 
     #[test]

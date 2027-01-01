@@ -467,7 +467,7 @@ fn song_credits_are_refused_in_proposals_and_work_staging() {
     let work = delegate.open(Playability::Report).unwrap();
     assert_eq!(
         delegate.stage(work, WorkRevision::INITIAL, &[rest(), local]),
-        Err(WorkError::OutOfScope { command: 1 })
+        Err(WorkError::UnsupportedCommand { command: 1 })
     );
     assert!(service.work(work).unwrap().changes().is_empty());
     assert_eq!(

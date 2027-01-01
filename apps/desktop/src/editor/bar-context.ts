@@ -155,7 +155,13 @@ export function sameBarClipboard(left: Page["clipboard"], right: Page["clipboard
   return same(left, right);
 }
 
-function authoredTone({ tieCandidate, transitionCandidate, ...note }: NoteView) {
+function authoredTone({
+  tieCandidate,
+  transitionCandidate,
+  tieMusicXmlIncomingLimited,
+  tieMusicXmlOutgoingLimited,
+  ...note
+}: NoteView) {
   return note;
 }
 

@@ -538,7 +538,7 @@ fn articulation_requires_local_edit_and_invalidates_review_in_its_cell() {
     let work = delegate.open(Playability::Report).unwrap();
     assert_eq!(
         delegate.stage(work, WorkRevision::INITIAL, &commands),
-        Err(WorkError::OutOfScope { command: 1 })
+        Err(WorkError::UnsupportedCommand { command: 1 })
     );
     let unchanged = service.work(work).unwrap();
     assert_eq!(unchanged.revision(), WorkRevision::INITIAL);

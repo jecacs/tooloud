@@ -1970,3 +1970,71 @@ fn repeated_bent_unisons_fit_the_envelope_at_the_hold_limit() {
 mod practice;
 
 mod techniques;
+
+#[test]
+fn the_retrigger_during_a_ring_counts_against_the_preview_voice_limit() {
+    use librecompose_project_core::NoteContent;
+
+    let build = |marked, count| {
+        let open = fretted(1, Step::E, 1, 0);
+        let NoteContent::Fretted(note) = open.content() else {
+            panic!("ordinary string")
+        };
+        let open = Note::new(open.id(), NoteContent::Fretted(note.with_let_ring(marked)));
+        let guitar = part(
+            1,
+            InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+            &[voice(
+                1,
+                [
+                    event(1, 1, 0, NoteValue::Quarter, &[open]),
+                    event(2, 1, 1, NoteValue::Quarter, &[fretted(2, Step::E, 2, 5)]),
+                    event(3, 1, 2, NoteValue::Quarter, &[fretted(3, Step::G, 1, 3)]),
+                ],
+            )],
+        );
+        let pitches = [
+            Step::C,
+            Step::D,
+            Step::E,
+            Step::F,
+            Step::G,
+            Step::A,
+            Step::B,
+        ]
+        .into_iter()
+        .cycle()
+        .take(count)
+        .enumerate()
+        .map(|(i, step)| {
+            Note::pitched(
+                NoteId::new(i as u128 + 100).unwrap(),
+                SpelledPitch::new(step, Alteration::Natural, (i / 7) as i8).unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+        let piano = part(
+            2,
+            InstrumentAssignment::piano(),
+            &[voice(1, [event(4, 1, 0, NoteValue::Whole, &pitches)])],
+        );
+        let score = Score::new([guitar, piano]).unwrap();
+        Project::new(ProjectId::new(1).unwrap(), timeline(1), Some(score)).unwrap()
+    };
+    let at_limit = compile(&build(true, 62), 48_000).unwrap();
+    assert_eq!(peak(at_limit.holds.iter()).unwrap(), 64);
+    assert_eq!(
+        intervals(&at_limit)
+            .into_iter()
+            .filter(|&(key, _, _)| key == 64)
+            .collect::<Vec<_>>(),
+        [(64, 0, 48_000), (64, 0, 96_000), (64, 24_000, 48_000)]
+    );
+    assert_eq!(
+        peak(compile(&build(false, 63), 48_000).unwrap().holds.iter()).unwrap(),
+        64
+    );
+    let refused = compile(&build(true, 63), 48_000).unwrap_err();
+    assert_eq!(refused.reason, "previewLimit");
+    assert!(refused.message.contains("64 simultaneous voices"));
+}

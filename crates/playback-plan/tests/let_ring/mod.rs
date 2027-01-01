@@ -1,6 +1,6 @@
 use super::*;
 use NoteValue::{Quarter, Sixteenth};
-use librecompose_playback_plan::PerformedNote;
+use librecompose_playback_plan::{Hold, PerformedNote};
 use librecompose_project_core::{
     Capo, Fingering, Fret, FrettedNote, NoteContent, StringNumber, TempoChange,
 };
@@ -375,4 +375,126 @@ fn longer_release_keeps_the_zero_frame_written_span_error() {
     assert!(
         matches!(compile(&score, 1, &[route(1, Slot::First, 0)]), Err(Error::NoteRange(note)) if note.note == id(1))
     );
+}
+
+#[test]
+fn preview_restarts_a_later_unison_cohort_while_two_strings_ring() {
+    let e = |id, string, fret, marked| fretted(id, string, fret, Step::E, 4, marked);
+    let staves = Staff::new(
+        StaffId::new(1).unwrap(),
+        [
+            Voice::new(
+                VoiceNumber::new(1).unwrap(),
+                [
+                    quarter_event(1, 0, e(1, 1, 0, true)),
+                    quarter_event(2, 1, open_g(2)),
+                    quarter_event(3, 2, open_g(3)),
+                    quarter_event(4, 3, e(4, 1, 0, false)),
+                ],
+            )
+            .unwrap(),
+            Voice::new(
+                VoiceNumber::new(2).unwrap(),
+                [
+                    quarter_event(5, 0, e(5, 2, 5, true)),
+                    quarter_event(6, 1, open_g(6)),
+                    quarter_event(7, 2, e(7, 3, 9, false)),
+                    quarter_event(8, 3, open_b(8)),
+                ],
+            )
+            .unwrap(),
+            Voice::new(
+                VoiceNumber::new(3).unwrap(),
+                [event(9, 1, 1, NoteValue::Half, e(9, 4, 14, false))],
+            )
+            .unwrap(),
+            Voice::new(
+                VoiceNumber::new(4).unwrap(),
+                [quarter_event(10, 2, e(10, 5, 19, false))],
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let score = project(bars(1), &[guitar(1, staves)], &[]);
+    let plan = compile(&score, 48_000, &[route(1, Slot::First, 0)]).unwrap();
+    let unisons = |holds: &[Hold]| {
+        holds
+            .iter()
+            .filter(|hold| hold.key == 64)
+            .map(|hold| {
+                (
+                    hold.first_frame.get(),
+                    hold.end_frame.get(),
+                    hold.contributors.len(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(unisons(plan.holds()), [(0, 72_000, 5), (72_000, 96_000, 1)]);
+    assert_eq!(
+        unisons(&plan.preview_holds(|_| false)),
+        [
+            (0, 72_000, 2),
+            (24_000, 72_000, 1),
+            (48_000, 72_000, 2),
+            (72_000, 96_000, 1),
+        ]
+    );
+}
+
+#[test]
+fn short_retrigger_leaves_a_longer_hold_available_after_the_ring_ends() {
+    let preview_and_midi = |ring| {
+        let voices = [
+            [
+                quarter_event(1, 0, high_e(1, ring)),
+                quarter_event(2, 1, open_g(2)),
+                quarter_event(
+                    3,
+                    2,
+                    Note::fretted(
+                        id(3),
+                        SpelledPitch::new(Step::F, Alteration::Sharp, 4).unwrap(),
+                        Fingering::new(StringNumber::new(1).unwrap(), Fret::new(2)),
+                    ),
+                ),
+            ]
+            .to_vec(),
+            vec![event(
+                4,
+                1,
+                0,
+                NoteValue::Whole,
+                fretted(4, 4, 14, Step::E, 4, false),
+            )],
+            vec![
+                quarter_event(5, 1, fretted(5, 2, 5, Step::E, 4, false)),
+                quarter_event(6, 3, fretted(6, 2, 5, Step::E, 4, false)),
+            ],
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, events)| {
+            Voice::new(VoiceNumber::new(index as u8 + 1).unwrap(), events).unwrap()
+        });
+        let staff = Staff::new(StaffId::new(1).unwrap(), voices).unwrap();
+        let score = project(bars(1), &[guitar(1, staff)], &[]);
+        let plan = compile(&score, 48_000, &[route(1, Slot::First, 0)]).unwrap();
+        let e4 = |holds: &[Hold]| {
+            holds
+                .iter()
+                .filter(|hold| hold.key == 64)
+                .map(|hold| (hold.first_frame.get(), hold.end_frame.get()))
+                .collect::<Vec<_>>()
+        };
+        (e4(&plan.preview_holds(|_| false)), e4(plan.holds()))
+    };
+
+    let (preview, midi) = preview_and_midi(false);
+    assert_eq!(preview, [(0, 96_000)]);
+    assert_eq!(midi, [(0, 96_000)]);
+    let (preview, midi) = preview_and_midi(true);
+    assert_eq!(midi, [(0, 96_000)]);
+    assert_eq!(preview, [(0, 96_000), (24_000, 48_000)]);
 }

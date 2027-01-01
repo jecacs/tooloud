@@ -135,6 +135,9 @@ export interface NoteView {
   readonly tieEndpoint?: true;
   /** The next tone available for a new tie from this tone. */
   readonly tieCandidate?: Name;
+  /** MusicXML export requires a matching written pitch and stop on this tie. */
+  readonly tieMusicXmlIncomingLimited?: true;
+  readonly tieMusicXmlOutgoingLimited?: true;
   /** Existing transition partners, which may be just outside the projected window. */
   readonly transitionFrom?: TransitionLink;
   readonly transitionTo?: TransitionLink;

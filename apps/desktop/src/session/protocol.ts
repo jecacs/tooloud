@@ -298,6 +298,7 @@ export interface Page {
   readonly caret: number;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
+  readonly undoHistoryTruncated?: true;
   readonly project?: ProjectStatus | null;
   readonly tabbed?: true;
   /** Whether the scratch content differs from the original score. */

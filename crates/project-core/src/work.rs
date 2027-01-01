@@ -360,6 +360,12 @@ pub enum WorkError {
     /// reasons as an edit or a proposal. An index counts through the commands
     /// of the stage, or through those of the selected changes in order.
     Command(Box<CommandError>),
+    /// A command kind requires trusted local editing. No target was checked
+    /// and no command ran.
+    UnsupportedCommand {
+        /// The index of the first command of an unsupported kind.
+        command: usize,
+    },
     /// A command of the stage names music or another part of the project that
     /// the grant does not cover, or that the version does not have. The two
     /// are not told apart, and no command ran.
@@ -428,6 +434,12 @@ impl fmt::Display for WorkError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Command(error) => error.fmt(formatter),
+            Self::UnsupportedCommand { command } => {
+                write!(
+                    formatter,
+                    "command {command} is unsupported in delegated work"
+                )
+            }
             Self::OutOfScope { command } => write!(
                 formatter,
                 "command {command} names something outside the grant"

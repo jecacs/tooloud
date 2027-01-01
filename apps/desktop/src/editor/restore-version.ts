@@ -142,6 +142,12 @@ function projectedNote(note: NoteView, instrument: Instrument): boolean {
     (tieFrom === undefined || named(tieFrom)) &&
     (tieTo === undefined || named(tieTo)) &&
     (tieCandidate === undefined || named(tieCandidate)) &&
+    (note.tieMusicXmlIncomingLimited === undefined ||
+      (note.tieMusicXmlIncomingLimited === true && stop !== null && tieFrom !== undefined)) &&
+    (note.tieMusicXmlOutgoingLimited === undefined ||
+      (note.tieMusicXmlOutgoingLimited === true &&
+        stop !== null &&
+        (tieTo !== undefined || tieCandidate !== undefined))) &&
     (note.tieEndpoint === undefined ||
       (note.tieEndpoint === true &&
         tieFrom === undefined &&

@@ -20,9 +20,9 @@
 use std::{collections::HashMap, fmt, sync::Arc};
 
 use librecompose_project_core::{
-    Action, Command, CommandError, CommandService, Evidence, GrantId, NoteDescription, NoteId,
-    OperationId, Playability, Project, Proposal, ProposalId, Request, ReviewId, Revision,
-    SpelledPitch, Target, WorkError, WorkRevision, WorkScope, WorkVersionId,
+    Action, Command, CommandError, CommandService, Evidence, Fret, FrettedArticulation, GrantId,
+    NoteDescription, NoteId, OperationId, Playability, Project, Proposal, ProposalId, Request,
+    ReviewId, Revision, SpelledPitch, Target, WorkError, WorkRevision, WorkScope, WorkVersionId,
 };
 use librecompose_project_io::Error as StorageError;
 
@@ -70,6 +70,7 @@ pub struct Note {
     pub string: u8,
     pub fret: u8,
     pub written: SpelledPitch,
+    /// Base MIDI key of the stopped note.
     pub midi: u8,
 }
 
@@ -110,23 +111,69 @@ pub struct Candidate {
     operation: OperationId,
 }
 
+/// Score-derived attack information for the authorized note under review.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Attack {
+    /// MIDI key used for the attack, including the performed harmonic key.
+    /// A dead stroke carries a key but is unpitched in preview.
+    pub key: u8,
+    /// Written articulation of the attack.
+    pub articulation: Option<FrettedArticulation>,
+    /// Harmonic touch fret relative to the capo, when marked.
+    pub touch: Option<Fret>,
+}
+
+#[derive(Debug)]
+struct ReviewedNote {
+    note: Note,
+    attack: Attack,
+}
+
+impl ReviewedNote {
+    fn project(description: &NoteDescription) -> Result<Self, Error> {
+        let articulation = description.articulation();
+        let harmonic = description.harmonic();
+        if articulation.is_some_and(FrettedArticulation::is_harmonic) && harmonic.is_none() {
+            return Err(Error::Unavailable);
+        }
+        Ok(Self {
+            note: Note::project(description)?,
+            attack: Attack {
+                key: description.attack().midi().ok_or(Error::Unavailable)?,
+                articulation,
+                touch: harmonic.map(|played| played.touch()),
+            },
+        })
+    }
+}
+
 /// A trusted review of the exact selected change.
 pub struct Review {
     candidate: Candidate,
     id: ReviewId,
-    before: Note,
-    after: Note,
+    before: ReviewedNote,
+    after: ReviewedNote,
 }
 
 impl Review {
     /// The note before the selected change.
     pub fn before(&self) -> &Note {
-        &self.before
+        &self.before.note
     }
 
     /// The note after the selected change.
     pub fn after(&self) -> &Note {
-        &self.after
+        &self.after.note
+    }
+
+    /// The attack of the note before the selected change.
+    pub fn before_attack(&self) -> Attack {
+        self.before.attack
+    }
+
+    /// The attack of the note after the selected change.
+    pub fn after_attack(&self) -> Attack {
+        self.after.attack
     }
 }
 
@@ -718,7 +765,7 @@ fn reviewed_notes(
     note: NoteId,
     stop: Stop,
     fret: u8,
-) -> Result<(Note, Note), Error> {
+) -> Result<(ReviewedNote, ReviewedNote), Error> {
     let [change] = proposal.notes() else {
         return Err(Error::InvalidRefret);
     };
@@ -741,12 +788,12 @@ fn reviewed_notes(
     {
         return Err(Error::InvalidRefret);
     }
-    let before = Note::project(before).map_err(|_| Error::InvalidRefret)?;
-    let after = Note::project(after).map_err(|_| Error::InvalidRefret)?;
-    if before.string != stop.string
-        || before.fret != stop.fret
-        || after.string != stop.string
-        || after.fret != fret
+    let before = ReviewedNote::project(before).map_err(|_| Error::InvalidRefret)?;
+    let after = ReviewedNote::project(after).map_err(|_| Error::InvalidRefret)?;
+    if before.note.string != stop.string
+        || before.note.fret != stop.fret
+        || after.note.string != stop.string
+        || after.note.fret != fret
     {
         return Err(Error::InvalidRefret);
     }

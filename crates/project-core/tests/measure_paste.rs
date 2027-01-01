@@ -998,7 +998,7 @@ fn captured_contents_are_closed_to_trusted_and_delegated_proposals_and_work_stag
     let version = work.open(Playability::Report).unwrap();
     assert_eq!(
         work.stage(version, WorkRevision::INITIAL, &commands),
-        Err(WorkError::OutOfScope { command: 1 }),
+        Err(WorkError::UnsupportedCommand { command: 1 }),
     );
     let version = service.work(version).unwrap();
     assert_eq!(version.revision(), WorkRevision::INITIAL);
@@ -1071,7 +1071,10 @@ fn placed_tie_endpoints_do_not_enter_proposals_or_delegated_work() {
         }),
     ];
     let watermark = service.snapshot().identity_watermark();
-    for (commands, denied_at) in [(batch, 0), (malformed, 1)] {
+    for (commands, refusal) in [
+        (batch, WorkError::UnsupportedCommand { command: 0 }),
+        (malformed, WorkError::OutOfScope { command: 1 }),
+    ] {
         let proposal = request(
             &service,
             1,
@@ -1089,7 +1092,7 @@ fn placed_tie_endpoints_do_not_enter_proposals_or_delegated_work() {
             service
                 .work_delegate(granted)
                 .stage(version, WorkRevision::INITIAL, &commands),
-            Err(WorkError::OutOfScope { command: denied_at }),
+            Err(refusal),
         );
     }
     assert_eq!(service.snapshot().identity_watermark(), watermark);

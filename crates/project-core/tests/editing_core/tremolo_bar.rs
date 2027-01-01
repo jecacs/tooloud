@@ -613,7 +613,7 @@ fn an_event_mark_is_local_replayable_and_invalidates_only_overlapping_reviews() 
     let work = delegate.open(Playability::Report).unwrap();
     assert_eq!(
         delegate.stage(work, WorkRevision::INITIAL, &[set]),
-        Err(WorkError::OutOfScope { command: 0 })
+        Err(WorkError::UnsupportedCommand { command: 0 })
     );
 
     let draft = |service: &mut CommandService| {

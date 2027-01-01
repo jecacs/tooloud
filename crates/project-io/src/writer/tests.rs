@@ -1144,6 +1144,50 @@ fn a_failed_save_never_confirms_close() {
     assert!(writer.recovery_offer().is_some());
 }
 
+#[test]
+fn uncertain_publication_at_the_undo_boundary_keeps_the_confirmed_predecessor() {
+    let directory = TempProject::new().unwrap();
+    let fixture = Fixture::shared(120);
+    let mut writer = Writer::create(
+        directory.path(),
+        fixture.project.clone(),
+        &fixture.originals(),
+    )
+    .unwrap();
+    let version = fixture::save(&mut writer, 1);
+    for sequence in 0..64 {
+        let request = writer.request(
+            fixture::op(2 + sequence),
+            fixture::fret(2 + (sequence % 2) as u8),
+        );
+        writer.submit(&request).unwrap();
+    }
+    assert_eq!(writer.history(), (64, 0));
+    assert!(!writer.undo_history_truncated());
+    let predecessor = writer.current().unwrap().clone();
+    let generation = writer.generation();
+    let pending = writer.request(fixture::op(66), fixture::fret(2));
+    fault::at(Point::BeforeCommit, Fault::Fail);
+    assert!(matches!(writer.submit(&pending), Err(Error::Uncertain(_))));
+    assert!(writer.is_fenced());
+    assert_eq!(writer.current(), Some(&predecessor));
+    assert_eq!(writer.current_version(), Some(version));
+    assert_eq!(writer.generation(), generation);
+    assert_eq!(writer.history(), (0, 0));
+    assert!(!writer.undo_history_truncated());
+    assert!(matches!(writer.lookup(&pending), Err(Error::Fenced)));
+    drop(writer);
+
+    let mut writer = Writer::open(directory.path()).unwrap();
+    assert!(writer.lookup(&pending).unwrap().is_none());
+    let offer = writer.recovery_offer().unwrap();
+    assert_eq!(writer.recovery_snapshot(&offer).unwrap(), &predecessor);
+    writer.accept_recovery(&offer).unwrap();
+    assert_eq!(writer.current_version(), Some(version));
+    assert_eq!(writer.history(), (0, 0));
+    assert!(!writer.undo_history_truncated());
+}
+
 fn scratch_with_edit() -> CommandService {
     let fixture = Fixture::shared(120);
     let project = Project::new(
@@ -1389,9 +1433,9 @@ fn an_older_save_receipt_requires_its_retained_version() {
 fn an_overlimit_edit_preserves_history_and_the_save_ticket_and_retires_its_id() {
     use crate::{Assigned, Edit, codec::MAX_SNAPSHOT};
     use librecompose_project_core::{
-        Event, EventId, InstrumentAssignment, LocalOffset, Measure, MeasureId, MeasurePosition,
-        OrdinaryLength, Part, PartId, ProjectId, Rational, Score, Staff, StaffId, Timeline, Voice,
-        VoiceNumber,
+        Action, Command, Event, EventId, InstrumentAssignment, LocalOffset, Measure, MeasureId,
+        MeasurePosition, OrdinaryLength, Part, PartId, Playability, ProjectId, Rational, Score,
+        SongMetadata, Staff, StaffId, Timeline, Voice, VoiceNumber,
     };
 
     let measure = MeasureId::new(1).unwrap();
@@ -1432,6 +1476,7 @@ fn an_overlimit_edit_preserves_history_and_the_save_ticket_and_retires_its_id() 
             Some(Score::new([part]).unwrap()),
         )
         .unwrap()
+        .with_song_metadata(SongMetadata::new("A", "", "").unwrap())
     };
     // These records all have equally wide textual onsets and fixed-width IDs.
     let first = Snapshot::new(make(10_000)).unwrap().payload.len();
@@ -1440,7 +1485,26 @@ fn an_overlimit_edit_preserves_history_and_the_save_ticket_and_retires_its_id() 
     let fits = 10_000 + i64::try_from(room).unwrap();
     assert!(fits < 65_000);
     let path = TempProject::new().unwrap();
-    let mut writer = Writer::create(path.path(), make(fits - 1), &[]).unwrap();
+    // Distinct same-length titles exercise retention while sharing the oversized score branches.
+    let mut scratch = CommandService::open(make(fits - 1), SessionId::new(47).unwrap());
+    for step in 0..63 {
+        let title = if step % 2 == 0 { "B" } else { "A" };
+        let request = CoreRequest {
+            project: scratch.snapshot().id(),
+            session: scratch.session(),
+            operation: fixture::op(1000 + step),
+            expected: scratch.revision(),
+            action: Action::Edit {
+                commands: vec![Command::SetSongMetadata {
+                    metadata: SongMetadata::new(title, "", "").unwrap(),
+                }],
+                playability: Playability::Report,
+            },
+        };
+        assert!(scratch.submit(request).unwrap().transaction().is_some());
+    }
+    assert_eq!(scratch.undo_stack().len(), 63);
+    let mut writer = Writer::adopt(path.path(), &mut Some(scratch)).unwrap();
     let rest = |position| {
         Intent::Edit(vec![Edit::InsertRest {
             voice: voice_slot,
@@ -1457,6 +1521,8 @@ fn an_overlimit_edit_preserves_history_and_the_save_ticket_and_retires_its_id() 
     let [Assigned::Rest(first_id)] = assigned.as_slice() else {
         panic!("first rest ID")
     };
+    assert_eq!(writer.history(), (64, 0));
+    assert!(!writer.undo_history_truncated());
     let capture = writer.save_request(fixture::op(2)).unwrap();
     let SaveStart::Captured(ticket) = writer.begin_save(&capture).unwrap() else {
         panic!("save capture")
@@ -1468,8 +1534,9 @@ fn an_overlimit_edit_preserves_history_and_the_save_ticket_and_retires_its_id() 
         Err(Error::Limit("record bytes"))
     ));
     assert_eq!(writer.current(), Some(&before));
-    assert_eq!(writer.history(), (1, 0));
-    assert_eq!(writer.current().unwrap().revision(), Revision::new(1));
+    assert_eq!(writer.history(), (64, 0));
+    assert!(!writer.undo_history_truncated());
+    assert_eq!(writer.current().unwrap().revision(), Revision::new(64));
     let retired = writer.current().unwrap().identity_watermark();
     assert_eq!(
         u128::from_be_bytes(retired),

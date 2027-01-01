@@ -3299,7 +3299,116 @@ mod rights {
     }
 
     #[test]
-    fn every_command_needs_exactly_the_rights_for_what_it_reads_and_changes() {
+    fn delegated_work_distinguishes_all_trusted_local_command_kinds() {
+        use librecompose_project_core::{
+            FrettedArticulation, FrettedBend, FrettedVibrato, MeasureRef, RepeatSection,
+            RepeatSectionKind, SectionLabel, SongMetadata, TransitionKind,
+        };
+
+        let mut fixture = workshop();
+        let other = inserted(
+            &results(
+                fixture
+                    .desk
+                    .edit([fretted(GUITAR_STAFF, at(1, 1, 1), 1, 2)]),
+            )[0],
+        )
+        .1;
+        let note = note(G1);
+        let closed = [
+            Command::SetSongMetadata {
+                metadata: SongMetadata::new("Song", "Artist", "Author").unwrap(),
+            },
+            Command::SetSection {
+                measure: bar(2),
+                label: Some(SectionLabel::new("Bridge").unwrap()),
+            },
+            Command::SetRepeatSection {
+                replace: None,
+                section: Some(RepeatSection {
+                    start: bar(7),
+                    kind: RepeatSectionKind::Counted {
+                        end: bar(8),
+                        times: RepeatCount::TWICE,
+                    },
+                }),
+            },
+            Command::PlaceEvent {
+                voice: slot(GUITAR_STAFF),
+                measure: MeasureRef::Existing(bar(1)),
+                offset: LocalOffset::new(rational(2, 1)).unwrap(),
+                value: quarter(),
+                notes: vec![],
+                tremolo_bar_vibrato: None,
+                pick_stroke: None,
+                beat_text: None,
+            },
+            Command::SetLetRing {
+                note,
+                enabled: true,
+            },
+            Command::SetPalmMute {
+                note,
+                enabled: true,
+            },
+            Command::SetArticulation {
+                note,
+                articulation: FrettedArticulation::Accent,
+                enabled: true,
+            },
+            Command::SetVibrato {
+                note,
+                vibrato: Some(FrettedVibrato::Slight),
+            },
+            Command::SetBend {
+                note,
+                bend: Some(FrettedBend::new(&[[0, 0], [100, 4]]).unwrap()),
+            },
+            Command::SetTremoloBarVibrato {
+                event: event(G1_EVENT),
+                vibrato: Some(FrettedVibrato::Wide),
+            },
+            Command::SetTransition {
+                from: NoteRef::Existing(note),
+                to: NoteRef::Existing(other),
+                kind: Some(TransitionKind::ShiftSlide),
+            },
+        ];
+        let rows = fixture.rows();
+        let reorder = Command::MovePart {
+            part: part(PIANO),
+            before: Some(part(GUITAR)),
+        };
+        let kinds: HashSet<_> = rows
+            .iter()
+            .map(|row| &row.command)
+            .chain(std::iter::once(&reorder))
+            .chain(closed.iter())
+            .map(discriminant)
+            .collect();
+        assert_eq!(kinds.len(), 52);
+        let whole = fixture.whole();
+        let desk = &mut fixture.desk;
+        let work = desk.work(whole);
+        let before = desk.state();
+        let watermark = desk.service.snapshot().identity_watermark();
+        for command in closed {
+            assert_eq!(
+                desk.try_stage(work, [to_fret(note, 1, 1), command.clone()]),
+                Err(WorkError::UnsupportedCommand { command: 1 }),
+                "{command:?}"
+            );
+            let version = desk.service.work(work).unwrap();
+            assert_eq!(version.revision(), WorkRevision::INITIAL);
+            assert!(version.changes().is_empty());
+            assert_eq!(version.candidate(), version.base());
+        }
+        assert_eq!(desk.state(), before);
+        assert_eq!(desk.service.snapshot().identity_watermark(), watermark);
+    }
+
+    #[test]
+    fn common_work_commands_require_their_named_read_and_write_targets() {
         let mut workshop = workshop();
         let (rows, whole) = (workshop.rows(), workshop.whole());
         let kinds: HashSet<_> = rows.iter().map(|row| discriminant(&row.command)).collect();
@@ -3346,8 +3455,9 @@ mod rights {
     }
 
     #[test]
-    fn a_published_change_of_any_command_cannot_be_selected_again() {
-        for index in 0..40 {
+    fn a_published_change_in_the_common_work_table_cannot_be_selected_again() {
+        let row_count = workshop().rows().len();
+        for index in 0..row_count {
             let mut workshop = workshop();
             let (rows, whole) = (workshop.rows(), workshop.whole());
             let command = &rows[index].command;
@@ -3401,7 +3511,8 @@ mod sums {
     use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
     use librecompose_project_core::{
-        Clef, CopyScope, Dynamic, GraceKind, MeasureFormPlacement, MeasureKind, Tie,
+        Clef, CopyScope, Dynamic, FrettedTransition, GraceKind, MeasureFormPlacement, MeasureKind,
+        SectionLabel, SongMetadata, Tie, TransitionKind,
     };
 
     use super::*;
@@ -3423,19 +3534,29 @@ mod sums {
         }
     }
 
-    /// Every fact of a project by a name. A fact that is missing from the map
-    /// is absent from the project.
+    /// Observable score, arrangement and clip facts exercised by these batches.
     fn facts(project: &Project) -> BTreeMap<String, String> {
         let mut facts = BTreeMap::new();
         let mut add = |name: String, value: String| {
             assert!(facts.insert(name, value).is_none(), "one value per name");
         };
+        let credits = project.song_metadata();
+        for (field, value) in [
+            ("title", credits.title()),
+            ("artist", credits.artist()),
+            ("author", credits.author()),
+        ] {
+            add(field.into(), value.into());
+        }
         let timeline = project.timeline();
         let grid: Vec<MeasureId> = timeline.measures().iter().map(Measure::id).collect();
         add("grid".into(), format!("{grid:?}"));
         let form: Vec<MeasureId> = timeline.form().collect();
         add("form".into(), format!("{form:?}"));
         for measure in timeline.measures() {
+            if let Some(label) = timeline.section_label(measure.id()) {
+                add(format!("section {:?}", measure.id()), label.as_str().into());
+            }
             add(
                 format!("measure {:?}", measure.id()),
                 format!("{measure:?}"),
@@ -3472,6 +3593,12 @@ mod sums {
         add("parts".into(), format!("{parts:?}"));
         for tie in score.ties() {
             add(format!("tie {tie:?}"), String::new());
+        }
+        for relation in score.transitions() {
+            add(
+                format!("transition {:?} {:?}", relation.from(), relation.to()),
+                format!("{:?}", relation.kind()),
+            );
         }
         for part in score.parts() {
             let staves: Vec<StaffId> = part.staves().iter().map(Staff::id).collect();
@@ -3888,6 +4015,296 @@ mod sums {
         Some(commands)
     }
 
+    fn structure(part: &Part) -> Vec<(StaffId, Vec<VoiceNumber>)> {
+        part.staves()
+            .iter()
+            .map(|staff| {
+                (
+                    staff.id(),
+                    staff.voices().iter().map(Voice::number).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// Compare the named public values across accepted transactions. An
+    /// equal value at the end of several transactions need not be fresh.
+    fn dependency_value(project: &Project, dependency: Dependency) -> String {
+        let timeline = project.timeline();
+        let score = project.score().unwrap();
+        let in_cell = |id, voice, measure| {
+            project
+                .describe_note(id)
+                .is_some_and(|note| note.voice == voice && note.position.measure() == measure)
+        };
+        match dependency {
+            Dependency::Cell { voice, measure } => {
+                let music = score.voice(voice).map(|voice| {
+                    let events = voice
+                        .events()
+                        .iter()
+                        .filter(|event| event.position().measure() == measure)
+                        .collect::<Vec<_>>();
+                    let grace = voice
+                        .grace_events()
+                        .iter()
+                        .filter(|event| event.position().measure() == measure)
+                        .collect::<Vec<_>>();
+                    (events, grace)
+                });
+                let links: Vec<_> = score
+                    .transitions()
+                    .iter()
+                    .filter(|link| {
+                        in_cell(link.from(), voice, measure) || in_cell(link.to(), voice, measure)
+                    })
+                    .collect();
+                // A tie assignment also invalidates the two notes' cells.
+                let ties: Vec<_> = score
+                    .ties()
+                    .iter()
+                    .filter(|tie| {
+                        in_cell(tie.from(), voice, measure) || in_cell(tie.to(), voice, measure)
+                    })
+                    .collect();
+                format!("{music:?} {links:?} {ties:?}")
+            }
+            Dependency::Tie {
+                voice,
+                from_measure,
+                to_measure,
+            } => {
+                let ties: Vec<_> = score
+                    .ties()
+                    .iter()
+                    .filter(|tie| {
+                        in_cell(tie.from(), voice, from_measure)
+                            && in_cell(tie.to(), voice, to_measure)
+                    })
+                    .collect();
+                format!("{ties:?}")
+            }
+            Dependency::StaffMarkings(id) => {
+                let markings = score
+                    .parts()
+                    .iter()
+                    .flat_map(Part::staves)
+                    .find(|staff| staff.id() == id)
+                    .map(|staff| (staff.clefs(), staff.key_changes(), staff.dynamics()));
+                format!("{markings:?}")
+            }
+            Dependency::Instrument(id) => {
+                // A part structure change also advances its instrument fact.
+                let instrument = score
+                    .part(id)
+                    .map(|part| (part.instrument(), structure(part)));
+                format!("{instrument:?}")
+            }
+            Dependency::Grid => format!(
+                "{:?} {:?} {:?}",
+                timeline.measures(),
+                timeline.repeat_markers(),
+                timeline.written_tempos()
+            ),
+            Dependency::Form => format!(
+                "{:?}",
+                timeline
+                    .occurrences()
+                    .map(|(occurrence, start)| {
+                        let bar = timeline
+                            .measures()
+                            .iter()
+                            .find(|measure| measure.id() == occurrence.measure())
+                            .unwrap();
+                        (occurrence, start, bar.actual_length())
+                    })
+                    .collect::<Vec<_>>()
+            ),
+            Dependency::Tempo => format!("{:?}", timeline.tempo()),
+            Dependency::Track(id) => format!("{:?}", project.media().track(id)),
+            Dependency::PartStructure(id) => format!("{:?}", score.part(id).map(structure)),
+            Dependency::ScoreStructure => format!(
+                "{:?}",
+                score
+                    .parts()
+                    .iter()
+                    .map(|part| (part.id(), structure(part)))
+                    .collect::<Vec<_>>()
+            ),
+            Dependency::SongMetadata => {
+                let song = project.song_metadata();
+                format!("{:?}", (song.title(), song.artist(), song.author()))
+            }
+            Dependency::SectionLabels => format!(
+                "{:?}",
+                timeline
+                    .measures()
+                    .iter()
+                    .filter_map(|bar| {
+                        timeline
+                            .section_label(bar.id())
+                            .map(|label| (bar.id(), label.as_str()))
+                    })
+                    .collect::<Vec<_>>()
+            ),
+            Dependency::Document => format!("{:?}", project.revision()),
+        }
+    }
+
+    #[test]
+    fn a_selection_shows_disjoint_transitions_labels_and_credits_before_approval() {
+        let mut desk = Desk::passage();
+        let added = desk.edit([
+            fretted(GUITAR_STAFF, at(1, 1, 1), 1, 2),
+            fretted(GUITAR_STAFF, at(4, 0, 1), 2, 1),
+        ]);
+        let Outcome::Edited { results, .. } = added.outcome else {
+            panic!("expected two new notes");
+        };
+        let [second, ringing] = [0, 1].map(|index| inserted(&results[index]).1);
+        let work = desk.work(everything());
+        let chosen = desk.stage(work, [bass_c2()]);
+        desk.edit([
+            Command::SetTransition {
+                from: NoteRef::Existing(note(G1)),
+                to: NoteRef::Existing(second),
+                kind: Some(TransitionKind::ShiftSlide),
+            },
+            Command::SetSection {
+                measure: bar(2),
+                label: Some(SectionLabel::new("Bridge").unwrap()),
+            },
+            Command::SetSection {
+                measure: bar(6),
+                label: Some(SectionLabel::new("Coda").unwrap()),
+            },
+            Command::SetSongMetadata {
+                metadata: SongMetadata::new("One", "Two", "Three").unwrap(),
+            },
+            Command::SetLetRing {
+                note: ringing,
+                enabled: true,
+            },
+        ]);
+        let check_written_context = |project: &Project| {
+            assert_eq!(
+                project.score().unwrap().transitions(),
+                [FrettedTransition::new(
+                    note(G1),
+                    second,
+                    TransitionKind::ShiftSlide
+                )]
+            );
+            let timeline = project.timeline();
+            let labels: Vec<_> = timeline
+                .measures()
+                .iter()
+                .filter_map(|measure| {
+                    let id = measure.id();
+                    timeline.section_label(id).map(|label| (id, label.as_str()))
+                })
+                .collect();
+            assert_eq!(labels, [(bar(2), "Bridge"), (bar(6), "Coda")]);
+            let credit = project.song_metadata();
+            assert_eq!(
+                (credit.title(), credit.artist(), credit.author()),
+                ("One", "Two", "Three"),
+                "the selected score must show the musician's credits"
+            );
+            assert!(project.describe_note(ringing).unwrap().let_ring());
+        };
+
+        let expected = facts(desk.service.snapshot());
+        let main_and_history = desk.state();
+        let bass = inserted(&desk.change(work, chosen[0]).results()[0]).1;
+        let proposal = desk.select(work, &chosen).unwrap();
+        let candidate = desk
+            .service
+            .proposal(proposal)
+            .unwrap()
+            .candidate()
+            .unwrap();
+        check_written_context(candidate);
+        assert_eq!(candidate.describe_note(bass).unwrap().midi(), Some(36));
+        assert_eq!(desk.state(), main_and_history);
+        assert!(desk.service.snapshot().describe_note(bass).is_none());
+
+        desk.publish(proposal).unwrap();
+        let published = desk.service.snapshot();
+        check_written_context(published);
+        assert_eq!(published.describe_note(bass).unwrap().midi(), Some(36));
+        let actual = facts(published);
+        assert!(
+            expected
+                .iter()
+                .all(|(key, value)| actual.get(key) == Some(value))
+        );
+    }
+
+    #[test]
+    fn a_selected_slide_refret_reads_the_other_bar_even_after_undo() {
+        let mut desk = Desk::passage();
+        let added = desk.edit([
+            fretted(GUITAR_STAFF, at(1, 3, 1), 1, 2),
+            fretted(GUITAR_STAFF, at(2, 0, 1), 1, 4),
+            fretted(GUITAR_STAFF, at(4, 0, 1), 2, 1),
+        ]);
+        let Outcome::Edited { results, .. } = added.outcome else {
+            panic!("expected two connected notes and a separate note");
+        };
+        let [source, partner, unrelated] = [0, 1, 2].map(|index| inserted(&results[index]).1);
+        desk.edit([Command::SetTransition {
+            from: NoteRef::Existing(source),
+            to: NoteRef::Existing(partner),
+            kind: Some(TransitionKind::ShiftSlide),
+        }]);
+
+        let work = desk.work(everything());
+        let chosen = desk.stage(work, [to_fret(source, 1, 1)]);
+        let source_cell = cell(GUITAR_STAFF, 1);
+        let partner_cell = cell(GUITAR_STAFF, 2);
+        let effect = desk.change(work, chosen[0]).effect();
+        assert_eq!(effect.writes, [source_cell]);
+        assert!(
+            effect.reads.contains(&partner_cell),
+            "the proposal reads the next bar's slide endpoint"
+        );
+
+        // A later fret edit in the same voice, clear of the slide, may rebase.
+        desk.edit([to_fret(unrelated, 2, 3)]);
+        let before_partner_edit = desk.service.snapshot().clone();
+        let proposal = desk.select(work, &chosen).unwrap();
+        let candidate = desk
+            .service
+            .proposal(proposal)
+            .unwrap()
+            .candidate()
+            .unwrap();
+        assert_eq!(shown(candidate, source).2, Some(fingering(1, 1)));
+        assert_eq!(shown(candidate, partner).2, Some(fingering(1, 4)));
+        assert_eq!(shown(candidate, unrelated).2, Some(fingering(2, 3)));
+        assert_eq!(
+            candidate.score().unwrap().transitions(),
+            [FrettedTransition::new(
+                source,
+                partner,
+                TransitionKind::ShiftSlide
+            )]
+        );
+
+        desk.edit([to_fret(partner, 1, 5)]);
+        let changed = Err(WorkError::BaseChanged {
+            work,
+            changed: vec![partner_cell],
+        });
+        assert_eq!(desk.select(work, &chosen), changed);
+        assert_eq!(desk.service.changed(proposal), Ok(vec![partner_cell]));
+        desk.undo();
+        assert_eq!(desk.service.snapshot(), &before_partner_edit);
+        assert_eq!(desk.select(work, &chosen), changed);
+        assert_eq!(desk.service.changed(proposal), Ok(vec![partner_cell]));
+    }
+
     #[test]
     fn a_selection_adds_exactly_its_changes_to_the_current_project() {
         // Counts that keep the test from passing on empty cases.
@@ -3986,6 +4403,7 @@ mod sums {
                 .map(|pair| delta(&pair[0], &pair[1]))
                 .collect();
 
+            let mut observed = vec![desk.service.snapshot().clone()];
             for round in 0..8 {
                 // The second half meets a project that went on.
                 if round >= 4 {
@@ -3995,6 +4413,7 @@ mod sums {
                         playability: Playability::Report,
                     })
                     .ok();
+                    observed.push(desk.service.snapshot().clone());
                 }
                 let mut chosen = BTreeSet::new();
                 let mut open: Vec<usize> =
@@ -4015,7 +4434,29 @@ mod sums {
                 }
                 let proposal = match desk.select(work, &ids) {
                     Ok(proposal) => proposal,
-                    Err(WorkError::BaseChanged { .. }) if round >= 4 => {
+                    Err(WorkError::BaseChanged {
+                        work: rejected,
+                        changed,
+                    }) if round >= 4 => {
+                        assert_eq!(rejected, work);
+                        assert!(!changed.is_empty());
+                        for fact in changed {
+                            assert!(
+                                ids.iter().any(|id| desk
+                                    .change(work, *id)
+                                    .effect()
+                                    .reads
+                                    .contains(&fact)),
+                                "seed {seed}, round {round}: the selection never read {fact:?}"
+                            );
+                            assert!(
+                                observed.windows(2).any(|pair| {
+                                    dependency_value(&pair[0], fact)
+                                        != dependency_value(&pair[1], fact)
+                                }),
+                                "seed {seed}, round {round}: no published write to {fact:?}"
+                            );
+                        }
                         stale += 1;
                         continue;
                     }
@@ -4059,6 +4500,7 @@ mod sums {
                     playability: Playability::Report,
                 })
                 .ok();
+                observed.push(desk.service.snapshot().clone());
                 let review = match desk.service.review(proposal, Evidence::ScoreOnly) {
                     Ok(review) => review,
                     Err(CommandError::StaleProposal { .. }) => {
@@ -4072,6 +4514,7 @@ mod sums {
                 let result = facts(desk.service.snapshot());
                 assert_eq!(delta(&expected, &result), [], "seed {seed}, {chosen:?}");
                 published += 1;
+                observed.push(desk.service.snapshot().clone());
             }
         }
         println!(
@@ -4166,6 +4609,101 @@ mod disclosure {
         assert_eq!(view.form.unwrap(), (1..=8).map(bar).collect::<Vec<_>>());
         assert_eq!(view.tempo.as_ref(), Some(project.timeline().tempo()));
         assert_eq!(view.tracks, project.media().tracks());
+    }
+
+    #[test]
+    fn staff_and_grid_targets_show_the_exact_granted_markings() {
+        use librecompose_project_core::{
+            BarlineEnd, BarlineStart, Clef, ClefChange, Dynamic, DynamicMark, KeyChange,
+            RepeatCount, RepeatMarker, StaffView, WrittenTempo,
+        };
+
+        let mut desk = Desk::passage();
+        let guitar = slot(GUITAR_STAFF);
+        let piano = slot(PIANO_UPPER);
+        let positions = [at(2, 1, 1), at(4, 0, 1)];
+        let clefs = [Clef::Treble, Clef::Bass];
+        let keys = [g_major(), KeySignature::new(-2).unwrap()];
+        let dynamics = [Dynamic::P, Dynamic::F];
+        for (i, voice) in [guitar, piano].into_iter().enumerate() {
+            desk.edit([
+                Command::SetClef {
+                    staff: voice.staff(),
+                    position: positions[i],
+                    clef: clefs[i],
+                },
+                Command::SetWrittenKey {
+                    staff: voice.staff(),
+                    measure: positions[i].measure(),
+                    key: keys[i],
+                },
+                Command::SetDynamic {
+                    staff: voice.staff(),
+                    position: positions[i],
+                    voice: None,
+                    dynamic: dynamics[i],
+                },
+            ]);
+        }
+        let mark = TempoMark::quarter(rational(97, 1)).unwrap();
+        let repeat = RepeatMarker::new(
+            bar(4),
+            BarlineStart::Normal,
+            BarlineEnd::RepeatEnd {
+                times: RepeatCount::TWICE,
+            },
+            None,
+        );
+        desk.edit([
+            Command::SetWrittenTempo {
+                position: at(4, 2, 1),
+                mark,
+            },
+            Command::SetRepeatMarkers {
+                marker: repeat.clone(),
+            },
+        ]);
+        let expected = [guitar, piano]
+            .into_iter()
+            .enumerate()
+            .map(|(i, voice)| StaffView {
+                staff: voice.staff(),
+                clefs: vec![ClefChange::new(positions[i], clefs[i])],
+                key_changes: vec![KeyChange::new(positions[i].measure(), keys[i])],
+                dynamics: vec![DynamicMark::staff(positions[i], dynamics[i])],
+            })
+            .collect::<Vec<_>>();
+        let broad = work(&mut desk, everything(), vec![]);
+        let staff = work(
+            &mut desk,
+            vec![Target::StaffMarkings(piano.staff())],
+            vec![],
+        );
+        let grid = work(&mut desk, vec![Target::Grid], vec![]);
+        desk.edit([Command::SetDynamic {
+            staff: piano.staff(),
+            position: positions[1],
+            voice: None,
+            dynamic: Dynamic::Mf,
+        }]);
+
+        let whole = desk.delegate(broad).view(Some(broad)).unwrap();
+        assert_eq!(&whole.markings[..2], expected);
+        assert!(whole.markings[2..].iter().all(|staff| {
+            staff.clefs.is_empty() && staff.key_changes.is_empty() && staff.dynamics.is_empty()
+        }));
+        let whole_grid = whole.grid.unwrap();
+        assert_eq!(whole_grid.repeat_markers, [repeat]);
+        assert_eq!(
+            whole_grid.written_tempos,
+            [WrittenTempo::new(at(4, 2, 1), mark)]
+        );
+        let staff = desk.delegate(staff).view(None).unwrap();
+        assert_eq!(staff.markings, expected[1..]);
+        assert_eq!(staff.grid, None);
+        let grid = desk.delegate(grid).view(None).unwrap();
+        assert!(grid.markings.is_empty());
+        assert_eq!(grid.grid, Some(whole_grid));
     }
 
     #[test]

@@ -6,10 +6,10 @@
 use std::collections::{HashMap, HashSet};
 
 use librecompose_project_core::{
-    Clef, Command, Diagnostic, Event, InstrumentAssignment, KeySignature, LocalOffset, Measure,
-    MeasureId, NoteId, NoteValue, Part, Project, Rational, RegionSpan, Score, SpelledPitch, Staff,
-    StaffId, Step, TempoMap, TransitionKind, Transposition, TupletRatio, VoiceNumber, VoiceSlot,
-    WrittenValue,
+    Clef, Command, Diagnostic, Event, HistoryPoint, InstrumentAssignment, KeySignature,
+    LocalOffset, Measure, MeasureId, MeasurePosition, NoteId, NoteValue, Part, Project, Rational,
+    RegionSpan, Score, SpelledPitch, Staff, StaffId, Step, TempoMap, TransitionKind, Transposition,
+    TupletRatio, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 use crate::bar_context::{self, AtBar, StaffContext};
@@ -20,7 +20,7 @@ use crate::protocol::{
     PageRequest, PartView, Pitch, Refusal, ScoreWindow, StaffView, Stop, Vibrato, VoiceView, exact,
 };
 
-use crate::ties::Ties;
+use crate::ties::{Ties, musicxml_tone};
 use crate::{measures, scores, transitions};
 
 /// A cell with its place in time.
@@ -302,17 +302,64 @@ impl Wish {
         );
     }
 
-    /// Puts the caret where an action changed the music.
-    pub(crate) fn follow(&mut self, project: &Project, span: &RegionSpan) {
-        let mut measures = project.timeline().measures().iter();
-        if project
-            .score()
-            .and_then(|score| score.voice(span.voice))
-            .is_some()
-            && let Some(bar) = measures.position(|measure| measure.id() == span.measure)
+    pub(crate) fn follow_history(
+        &mut self,
+        project: &Project,
+        region: &[RegionSpan],
+        points: &[HistoryPoint],
+    ) {
+        let Some(score) = project.score() else { return };
+        let measures: HashMap<_, _> = project
+            .timeline()
+            .measures()
+            .iter()
+            .enumerate()
+            .map(|(index, measure)| (measure.id(), index))
+            .collect();
+        let visible = self.window.first..self.window.first + self.window.count;
+        let rank = |voice: VoiceSlot| (voice != self.active, voice.staff() != self.active.staff());
+        let target = |voice, position: MeasurePosition, tie| {
+            let bar = *measures.get(&position.measure())?;
+            score.voice(voice)?;
+            Some((
+                voice,
+                bar,
+                position.offset(),
+                tie && visible.contains(&bar) && voice == self.active,
+            ))
+        };
+        let notes = region.iter().filter_map(|span| {
+            target(
+                span.voice,
+                MeasurePosition::new(span.measure, span.start),
+                false,
+            )
+        });
+        let markings = points.iter().filter_map(|point| {
+            let (voice, position, tie) = match *point {
+                HistoryPoint::Tie(voice, position) => (voice, position, true),
+                HistoryPoint::Voice(voice, position) => (voice, position, false),
+                HistoryPoint::Staff(staff, position) => {
+                    let voice = if staff == self.active.staff() {
+                        self.active
+                    } else {
+                        let found = staves(score)
+                            .find(|own| own.id() == staff && !own.voices().is_empty())?;
+                        first_voice(found)
+                    };
+                    (voice, position, false)
+                }
+                HistoryPoint::Timeline(position) => (self.active, position, false),
+            };
+            target(voice, position, tie)
+        });
+        if let Some((voice, bar, onset, keep_visible)) = notes
+            .chain(markings)
+            .min_by_key(|&(voice, _, _, visible)| (rank(voice), !visible))
+            && !keep_visible
         {
-            self.active = span.voice;
-            self.window.wanted = Wanted::At(span.start.value());
+            self.active = voice;
+            self.window.wanted = Wanted::At(onset.value());
             self.window.move_to(bar);
         }
     }
@@ -528,6 +575,7 @@ pub(crate) fn page(
         caret,
         can_undo,
         can_redo,
+        undo_history_truncated: false,
     }
 }
 
@@ -578,12 +626,30 @@ fn note_views(
             findings.entry(note).or_default().push(finding(diagnostic));
         }
     }
-    project
-        .describe_notes()
-        .filter(|note| window.contains(&note.position.measure()))
+    let mut visible = Vec::new();
+    let mut fretted_tones = HashMap::new();
+    let destinations: HashSet<_> = candidates.values().copied().collect();
+    for note in project.describe_notes() {
+        if (ties.is_endpoint(note.note) || destinations.contains(&note.note))
+            && let Some(tone) = musicxml_tone(&note)
+        {
+            fretted_tones.insert(note.note, tone);
+        }
+        if window.contains(&note.position.measure()) {
+            visible.push(note);
+        }
+    }
+    visible
+        .into_iter()
         .map(|note| {
             let tie_from = ties.from(note.note);
             let tie_to = ties.to(note.note);
+            let candidate = candidates.get(&note.note).copied();
+            let limited = |partner: Option<NoteId>| {
+                musicxml_tone(&note)
+                    .zip(partner.and_then(|id| fretted_tones.get(&id)))
+                    .is_some_and(|(own, other)| own != *other)
+            };
             let view = NoteView {
                 note: names.notes.name(note.note),
                 written: note.written().map(Pitch::from),
@@ -602,7 +668,9 @@ fn note_views(
                 tie_from: tie_from.map(|id| names.notes.name(id)),
                 tie_to: tie_to.map(|id| names.notes.name(id)),
                 tie_endpoint: tie_from.is_none() && tie_to.is_none() && ties.is_endpoint(note.note),
-                tie_candidate: candidates.get(&note.note).map(|&id| names.notes.name(id)),
+                tie_candidate: candidate.map(|id| names.notes.name(id)),
+                tie_music_xml_incoming_limited: limited(tie_from),
+                tie_music_xml_outgoing_limited: limited(tie_to.or(candidate)),
                 transition_from: None,
                 transition_to: None,
                 transition_candidate: None,

@@ -138,6 +138,8 @@ test("adjacent equal pitches on different strings keep separate marks through li
   const first = currentStop(state(editor));
   const open = selectedNote(state(editor));
   if (!open) throw new Error("Missing open E.");
+  expect(open).not.toHaveProperty("tieCandidate");
+  expect(open).not.toHaveProperty("tieMusicXmlOutgoingLimited");
   await editor.perform({ do: "time", by: 1 });
   await editor.perform({ do: "line", by: -1 });
   await editor.perform({ do: "digit", digit: 5 });
@@ -163,7 +165,7 @@ test("adjacent equal pitches on different strings keep separate marks through li
       note: open.note,
     },
   });
-  const source = { ...open, tieCandidate: fretted.note };
+  const source = { ...open, tieCandidate: fretted.note, tieMusicXmlOutgoingLimited: true };
   expect(selectedNote(state(editor))).toEqual(source);
   await toggle(editor, "setLetRing");
   expect(selectedNote(state(editor))).toEqual({ ...source, letRing: true });

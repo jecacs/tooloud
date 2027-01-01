@@ -1630,4 +1630,46 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn inferred_key_spelling_leaves_forced_and_explicit_guitar_spellings_authoritative() {
+        let score = Score {
+            tuning: vec![64, 59, 55, 50, 45, 40],
+            capo: 0,
+            program: 24,
+            bars: vec![],
+        };
+        let key = KeySignature::new(-1).unwrap();
+        let mut reader = reader_note(1, 73, None);
+        reader.fret = 9;
+        let sharp = Pitch {
+            step: 'C',
+            alter: 1,
+            octave: 6,
+        };
+        let flat = Pitch {
+            step: 'D',
+            alter: -1,
+            octave: 6,
+        };
+        assert_eq!(written_note(&score, key, &reader, None).unwrap(), sharp);
+        reader.accidental = 5;
+        assert_eq!(written_note(&score, key, &reader, None).unwrap(), flat);
+        reader.accidental = 0;
+        let source = preflight::Note {
+            source_string: 5,
+            fret: 9,
+            midi: Some(73),
+            concert: Some(Pitch { octave: 5, ..flat }),
+            written: Some(flat),
+            mark: None,
+            tie: Default::default(),
+            vibrato: Default::default(),
+            transition: None,
+            bend: super::super::bends::source::Declaration::Absent,
+        };
+        assert_eq!(
+            written_note(&score, key, &reader, Some(&source)).unwrap(),
+            flat
+        );
+    }
 }

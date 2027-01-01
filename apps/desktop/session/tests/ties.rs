@@ -658,6 +658,25 @@ fn insertion_budget_counts_the_recreated_edges_before_mutating_the_score() {
         bar_action(&copied, 4, "duplicate", 1, 8),
         "barEditLimit",
     );
+    let untied = toggle(&mut host, &copied, 4, first, second, false);
+    let untied = read(&mut host, &untied, window(1, 16));
+    let accepted = done(&mut host, bar_action(&untied, 5, "duplicate", 1, 8));
+    let duplicated = read(&mut host, &accepted["page"], window(9, 8));
+    let bars = duplicated["score"]["parts"][0]["staves"][0]["bars"]
+        .as_array()
+        .unwrap();
+    assert_eq!(bars.len(), 8);
+    assert_ne!(tone(&duplicated, 0, 0, 1)["note"], first["note"]);
+    assert_eq!(tone(&duplicated, 0, 0, 1)["stop"], first["stop"]);
+    for bar in bars {
+        let count = bar["voices"][0]["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|cell| cell["kind"] == "notes")
+            .count();
+        assert_eq!(count, 31);
+    }
 }
 
 #[cfg(unix)]

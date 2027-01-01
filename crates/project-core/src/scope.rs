@@ -31,7 +31,7 @@ use crate::draft::{Access, Draft, Named};
 use crate::proposal::parts_by_staff;
 use crate::{
     Command, CommandError, Dependency, MeasureId, Occurrence, PartId, Project, Rejection, StaffId,
-    StructureError, TrackId,
+    StructureError, TrackId, VoiceSlot, WorkError,
 };
 
 /// Part of a project that a grant covers.
@@ -248,7 +248,13 @@ impl Grant {
         &self,
         snapshot: &Project,
         commands: &[Command],
-    ) -> Result<Vec<Admitted>, usize> {
+    ) -> Result<Vec<Admitted>, WorkError> {
+        if let Some(command) = commands
+            .iter()
+            .position(|command| !Draft::supports_work(command))
+        {
+            return Err(WorkError::UnsupportedCommand { command });
+        }
         let layout = self.layout(snapshot);
         let mut draft = Draft::new(snapshot);
         let mut required = Vec::with_capacity(commands.len());
@@ -260,7 +266,7 @@ impl Grant {
                 allowed
             };
             if !draft.names_only(command, allows) {
-                return Err(index);
+                return Err(WorkError::OutOfScope { command: index });
             }
             required.push(names);
         }
@@ -359,6 +365,34 @@ impl Grant {
         }
     }
 
+    /// Whether the current stage's grant covers the domain of every possible tie.
+    fn reads_tie_capacity(&self, snapshot: &Project, layout: &Layout<'_>) -> bool {
+        if !self.reads(layout, Dependency::Grid) || !self.reads(layout, Dependency::ScoreStructure)
+        {
+            return false;
+        }
+        let measures = snapshot.timeline().measures();
+        let parts = snapshot.score().map_or(&[][..], |score| score.parts());
+        parts.iter().all(|part| {
+            // Targets cover every voice of one part for each covered bar.
+            let voice = part.staves().iter().find_map(|staff| {
+                let voice = staff.voices().first()?;
+                Some(VoiceSlot::new(staff.id(), voice.number()))
+            });
+            voice.is_none_or(|voice| {
+                measures.iter().all(|measure| {
+                    self.reads(
+                        layout,
+                        Dependency::Cell {
+                            voice,
+                            measure: measure.id(),
+                        },
+                    )
+                })
+            })
+        })
+    }
+
     /// Whether the holder may learn why a batch for `snapshot`, the candidate
     /// of one of its versions, failed: when it may read everything that the
     /// commands and the reason name.
@@ -368,14 +402,18 @@ impl Grant {
     pub(crate) fn may_tell(
         &self,
         snapshot: &Project,
-        commands: &[Command],
+        stage: Option<&[Command]>,
         reason: &CommandError,
     ) -> bool {
         let layout = self.layout(snapshot);
-        let mut draft = Draft::new(snapshot);
+        let mut draft = None;
         let reads = |fact| self.reads(&layout, fact);
         let can_explain = |named| self.uncovered_name(&layout, &named, true).is_none();
-        let mut readable = |command: &Command| draft.names_only(command, can_explain);
+        let mut readable = |command: &Command| {
+            draft
+                .get_or_insert_with(|| Draft::new(snapshot))
+                .names_only(command, can_explain)
+        };
         let reason = match reason {
             CommandError::OutOfScope { dependency, .. } => reads(*dependency),
             CommandError::Rejected { reason, .. } => match *reason {
@@ -392,6 +430,7 @@ impl Grant {
                 | Rejection::PlacedHarmonicPitchOutOfRange
                 | Rejection::PlacedTremoloPickingTooShort
                 | Rejection::PlacedArticulationConflictingMarks
+                | Rejection::InvalidOpeningInsertion
                 | Rejection::NotPlacedNote { .. } => false,
                 // A voice is full by what it holds in every measure.
                 Rejection::TooManyEvents(voice) | Rejection::TooManyGraceEvents(voice) => {
@@ -402,6 +441,9 @@ impl Grant {
                             measure: measure.id(),
                         })
                     })
+                }
+                Rejection::InvalidTie(ref error) if **error == StructureError::TooManyTies => {
+                    stage.is_some() && self.reads_tie_capacity(snapshot, &layout)
                 }
                 // Transition capacity is shared by the whole score.
                 Rejection::InvalidStructure(ref error)
@@ -470,6 +512,9 @@ impl Grant {
             // The whole project was checked, so these can name anything in
             // it. Only the ones known to name readable music are told.
             CommandError::Invalid(invalid) => match *invalid {
+                StructureError::TooManyTies => {
+                    stage.is_some() && self.reads_tie_capacity(snapshot, &layout)
+                }
                 StructureError::TooManyTransitions => reads(Dependency::Document),
                 StructureError::TiePitchMismatch { from, to }
                 | StructureError::InvalidTieAdjacency { from, to } => {
@@ -521,7 +566,7 @@ impl Grant {
             | CommandError::AuditionStale(_)
             | CommandError::AuditionNotCurrent { .. } => false,
         };
-        reason && commands.iter().all(readable)
+        reason && stage.unwrap_or_default().iter().all(readable)
     }
 }
 
@@ -782,5 +827,35 @@ impl Scope {
         let sounding = layout.places.sounding.get(&measure);
         let by_occurrence = !layout.silent(measure) && sounding.is_some_and(all_passes);
         by_measure || by_occurrence
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ProjectId, Timeline};
+
+    #[test]
+    fn score_capacity_validation_in_a_selection_has_no_authorized_stage_basis() {
+        let project = Project::new(
+            ProjectId::new(1).unwrap(),
+            Timeline::new([crate::Measure::with_time_signature(
+                MeasureId::new(1).unwrap(),
+                crate::TimeSignature::COMMON_TIME,
+            )])
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+        let held = Grant::of_work(
+            project.clone(),
+            &WorkScope {
+                read: vec![Target::Grid, Target::ScoreStructure],
+                edit: vec![],
+            },
+        );
+        let invalid = CommandError::Invalid(StructureError::TooManyTies);
+        assert!(held.may_tell(&project, Some(&[]), &invalid));
+        assert!(!held.may_tell(&project, None, &invalid));
     }
 }

@@ -17,7 +17,7 @@ Play from the first bar after each change. A **Shift slide** glides up or down a
 
 The glide occupies the last half of the source note, up to 120 ms, with a constant rate in cents. At 120 quarter notes per minute a quarter lasts 500 ms. A slide from fret 0 to fret 3 starts moving at 380 ms and passes halfway between the two pitches at 440 ms. The second note arrives at 500 ms. Slowing playback changes the note lengths and keeps the 120 ms cap.
 
-A string with a slide, Hammer-on or Pull-off follows its own pitch path even when another string plays the same pitch. Overlapping plain notes at the same pitch on one track still share a voice. Inside a continuous phrase, each new dynamic sets the next sustain level. The player eases into that level over at most 5 ms, capped at a quarter of the new note’s duration. Notes keep their original pitches and durations on the page.
+A string with a slide, Hammer-on or Pull-off follows its own pitch path even when another string plays the same pitch. Overlapping plain notes at the same pitch on one track generally share a voice. A later pluck on another string during an active [Let ring extension](let-ring-playback.md) starts a separate sound. Inside a continuous phrase, each new dynamic sets the next sustain level. The player eases into that level over at most 5 ms, capped at a quarter of the new note’s duration. Notes keep their original pitches and durations on the page.
 
 A link sounds only when both notes fall in the playback range. Start at the second bar of a connected pair to hear a fresh attack. Loop just the first bar to hear the source release at its own pitch. Loop both bars to hear the connection once per pass. The last note of one pass never slides into the next pass.
 

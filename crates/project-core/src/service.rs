@@ -27,11 +27,14 @@
 //! session. The checks and the publication therefore form one serialized step.
 //! A caller that shares the service across threads puts it behind a lock.
 
+mod history;
 mod work;
+
+pub use history::HistoryPoint;
 
 pub use work::WorkDelegate;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use crate::draft::{Draft, Finished, transplant_score};
@@ -421,8 +424,9 @@ pub struct CommandService {
     /// The current snapshot. It also carries the current revision and the
     /// record of every identity issued so far.
     snapshot: Project,
-    undo: Vec<Step>,
+    undo: VecDeque<Step>,
     redo: Vec<Step>,
+    undo_history_truncated: bool,
     /// The receipts of accepted operations, by caller: the trusted caller,
     /// or the grant of a delegate. Each caller has its own operation
     /// identities, so no caller learns what another has asked.
@@ -457,6 +461,7 @@ struct Step {
     placement: Vec<PlacementChange>,
     /// The facts the transaction wrote. Undo and Redo write them again.
     writes: Vec<Dependency>,
+    points: Vec<HistoryPoint>,
 }
 
 /// An accepted request and its receipt.
@@ -536,6 +541,23 @@ struct Checked {
 }
 
 impl CommandService {
+    /// The number of reversible transactions kept across Undo and Redo.
+    pub const HISTORY_LIMIT: usize = 64;
+
+    /// Whether this open session has discarded earlier Undo steps.
+    pub fn undo_history_truncated(&self) -> bool {
+        self.undo_history_truncated
+    }
+
+    /// The navigation points recorded with a retained transaction.
+    pub fn history_points(&self, transaction: TransactionId) -> &[HistoryPoint] {
+        self.undo
+            .iter()
+            .chain(&self.redo)
+            .find(|step| step.transaction == transaction)
+            .map_or(&[], |step| step.points.as_slice())
+    }
+
     /// Opens a session on a snapshot, with empty Undo and Redo stacks and no
     /// receipts, proposals, reviews or grants. The session continues from the
     /// snapshot's revision and identity record.
@@ -549,8 +571,9 @@ impl CommandService {
         Self {
             session,
             snapshot,
-            undo: Vec::new(),
+            undo: VecDeque::new(),
             redo: Vec::new(),
+            undo_history_truncated: false,
             receipts: HashMap::new(),
             transactions: IdentitySequence::after(0),
             issued: IdentitySequence::after(0),
@@ -977,6 +1000,10 @@ impl CommandService {
                             | Command::SetSongMetadata { .. }
                             | Command::SetSection { .. }
                             | Command::SetRepeatSection { .. }
+                            | Command::InsertMeasure {
+                                form: crate::MeasureFormPlacement::InFormWithOpeningContext,
+                                ..
+                            }
                     )
                 }) {
                     return Err(CommandError::Denied);
@@ -1423,7 +1450,7 @@ impl CommandService {
     /// Plans to restore the music from before the top Undo step. A targeted
     /// Undo names that step's transaction.
     fn plan_undo(&self, target: Option<TransactionId>) -> Result<Plan, CommandError> {
-        let top = self.undo.last();
+        let top = self.undo.back();
         if let Some(requested) = target {
             let head = top.map(|step| step.transaction);
             if head != Some(requested) {
@@ -1518,24 +1545,30 @@ impl CommandService {
                         region,
                         placement,
                     } => {
-                        self.undo.push(Step {
+                        let points = history::points(&before, &self.snapshot, &writes);
+                        self.undo.push_back(Step {
                             transaction,
                             before,
                             after: self.snapshot.clone(),
                             region,
                             placement,
                             writes: writes.clone(),
+                            points,
                         });
                         self.redo.clear();
+                        if self.undo.len() > Self::HISTORY_LIMIT {
+                            self.undo.pop_front();
+                            self.undo_history_truncated = true;
+                        }
                     }
                     History::Undo => {
-                        if let Some(step) = self.undo.pop() {
+                        if let Some(step) = self.undo.pop_back() {
                             self.redo.push(step);
                         }
                     }
                     History::Redo => {
                         if let Some(step) = self.redo.pop() {
-                            self.undo.push(step);
+                            self.undo.push_back(step);
                         }
                     }
                 }

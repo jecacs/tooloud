@@ -353,6 +353,23 @@ impl Writer {
         })
     }
 
+    /// Whether this live session discarded earlier Undo steps.
+    pub fn undo_history_truncated(&self) -> bool {
+        self.service
+            .as_ref()
+            .is_some_and(CommandService::undo_history_truncated)
+    }
+
+    /// The retained navigation points after an acknowledged live history action.
+    pub fn history_points(
+        &self,
+        transaction: librecompose_project_core::TransactionId,
+    ) -> &[librecompose_project_core::HistoryPoint] {
+        self.service
+            .as_ref()
+            .map_or(&[], |service| service.history_points(transaction))
+    }
+
     /// Ordered original media identities for the project.
     pub fn sources(&self) -> Result<Vec<SourceIdentity>, Error> {
         self.catalog.identities()

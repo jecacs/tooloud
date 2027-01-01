@@ -580,6 +580,11 @@ pub enum MeasureFormPlacement {
     /// [`Rejection::AmbiguousFormPlacement`] when `before` does not appear
     /// exactly once in the form.
     InForm,
+    /// Insert a complete metered bar before the existing complete metered first
+    /// bar and copy its opening staff markings. The score must play in written
+    /// order with a single performed tempo and no written tempo marks.
+    /// Available to trusted local edits only.
+    InFormWithOpeningContext,
     /// Add the measure to the written grid only, leaving the current form and
     /// all clip links untouched.
     GridOnly,
@@ -1292,6 +1297,9 @@ pub enum Rejection {
     /// [`MeasureFormPlacement::InForm`] was requested before a measure that
     /// appears zero or more than once in the current form.
     AmbiguousFormPlacement(MeasureId),
+    /// Opening insertion requires complete metered bars, written performance order
+    /// and one performed tempo without written tempo marks.
+    InvalidOpeningInsertion,
     /// [`Command::CopyMeasures`] was given an empty source measure list.
     EmptyCopySource,
     /// [`Command::CopyMeasures`] would visit more voice bars than
@@ -1527,6 +1535,9 @@ impl fmt::Display for Rejection {
             Self::AmbiguousFormPlacement(measure) => write!(
                 formatter,
                 "measure {measure:?} does not appear exactly once in the form; use GridOnly and ChangeForm"
+            ),
+            Self::InvalidOpeningInsertion => formatter.write_str(
+                "opening context requires complete metered bars, written performance order and one performed tempo without written tempo marks",
             ),
             Self::EmptyCopySource => {
                 formatter.write_str("copying measures requires at least one source measure")

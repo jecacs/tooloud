@@ -7560,6 +7560,7 @@ function verifiedPageEnvelope(page: Page | undefined, session: Name, revision: s
     Number.isSafeInteger(page.voice) &&
     typeof page.canUndo === "boolean" &&
     typeof page.canRedo === "boolean" &&
+    (page.undoHistoryTruncated === undefined || page.undoHistoryTruncated === true) &&
     (page.lastOperation === null || typeof page.lastOperation === "string") &&
     page.score?.session === session &&
     revisionAtLeast(page.score.revision, revision) &&
@@ -7646,7 +7647,15 @@ function techniqueContents(
   { revision: _revision, measures: _measures, parts, ...window }: ScoreWindow,
   edited: Name,
 ): string {
-  const tone = ({ articulation, harmonic, tieCandidate, transitionCandidate, ...facts }: NoteView) =>
+  const tone = ({
+    articulation,
+    harmonic,
+    tieCandidate,
+    transitionCandidate,
+    tieMusicXmlIncomingLimited,
+    tieMusicXmlOutgoingLimited,
+    ...facts
+  }: NoteView) =>
     facts.note === edited
       ? facts
       : {

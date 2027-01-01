@@ -670,6 +670,16 @@ export function Palette({
             <PaletteGlyph name="removeIncomingTie" />
           </Tool>
         </fieldset>
+        {(note?.tieMusicXmlIncomingLimited || note?.tieMusicXmlOutgoingLimited) && (
+          <p role="status">
+            {note.tieMusicXmlIncomingLimited && note.tieMusicXmlOutgoingLimited
+              ? "Both ties change spelling or fingering."
+              : note.tieMusicXmlIncomingLimited
+                ? "The tie from the previous note changes spelling or fingering."
+                : "The tie to the next note changes spelling or fingering."}{" "}
+            MusicXML export requires matching written pitches and fingering.
+          </p>
+        )}
       </div>
       <div className="palette-section">
         <h2>Notes</h2>

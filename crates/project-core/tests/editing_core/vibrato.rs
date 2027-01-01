@@ -567,7 +567,7 @@ fn vibrato_respects_local_authority_review_and_receipt_replay() {
     let work = delegate.open(Playability::Report).unwrap();
     assert_eq!(
         delegate.stage(work, WorkRevision::INITIAL, &[vibrato(1, Some(Wide))]),
-        Err(WorkError::OutOfScope { command: 0 }),
+        Err(WorkError::UnsupportedCommand { command: 0 }),
     );
     let proposal = proposed(&accept(
         &mut service,

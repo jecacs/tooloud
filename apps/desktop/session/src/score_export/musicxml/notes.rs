@@ -95,12 +95,7 @@ fn description<'a>(source: &'a Source<'_>, note: NoteId) -> Result<&'a NoteDescr
 }
 
 fn tone(description: &NoteDescription) -> Result<(SpelledPitch, Fingering), Issue> {
-    match description.content {
-        DescribedContent::Fretted {
-            written, fingering, ..
-        } => Ok((written, fingering)),
-        _ => Err(invalid_xml()),
-    }
+    crate::ties::musicxml_tone(description).ok_or_else(invalid_xml)
 }
 
 pub(super) fn event(

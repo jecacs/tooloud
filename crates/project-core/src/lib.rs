@@ -594,8 +594,8 @@ pub use score::{
     PickStroke, PitchedNote, Score, Staff, Tie, Voice, VoiceNumber, VoiceSlot,
 };
 pub use service::{
-    CommandError, CommandService, Outcome, Receipt, UnplayableGraceNote, UnplayableNote,
-    WorkDelegate,
+    CommandError, CommandService, HistoryPoint, Outcome, Receipt, UnplayableGraceNote,
+    UnplayableNote, WorkDelegate,
 };
 pub use spelling::KeySignature;
 pub use tempo::{

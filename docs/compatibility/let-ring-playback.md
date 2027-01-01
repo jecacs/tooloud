@@ -13,7 +13,7 @@ each contiguous passage and stores at most one extended offset per marked
 note. Each pass through the bar maps that offset to its exact position and
 rounds it to a frame through the existing tempo map. Attack positions,
 velocities and written score data stay intact. Overlapping equal keys on one
-MIDI route still share a hold. Separate routes keep independent holds.
+MIDI route still share a hold. Separate routes keep independent holds. In the desktop preview, a later pluck on another string starts a new sound when it overlaps the extension of a ringing note at the same pitch. An onset shared by ordinary unison plucks still shares one attack. A tied continuation keeps its existing sustained sound.
 
 ## Verification
 

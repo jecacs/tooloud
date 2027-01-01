@@ -134,7 +134,9 @@ New in `librecompose-project-core`:
 
 New crate `librecompose-ai-studio`: `Studio`, `Caller`, `Task`, `Permissions`, `Limits`, `RunKey`, `RunAction`, `Reply`, `Refusal`, `RunStatus`, `RenderTicket`, `Delivery` and the `Mock…` types.
 
-Through a `WorkDelegate`, `WorkError::Withheld` stands in for `WorkError::NotRepeatable` and for a `WorkError::BaseChanged` with a fact that the grant does not show. The trusted caller gets both in full.
+Through a `WorkDelegate`, `WorkError::Withheld` stands in for `WorkError::NotRepeatable` and for a `WorkError::BaseChanged` with a fact that the grant does not show. The trusted caller gets both in full. Work staging gives a score-wide tie-capacity reason only when the grant covers the whole candidate's grid, structure and music. Selection checks the current project and withholds this reason under delegation.
+
+For a trusted-local command kind, work staging returns `WorkError::UnsupportedCommand` with the command index before checking named targets. A supported command with an unavailable target still returns `WorkError::OutOfScope`. The studio charges an admitted request before project staging, including an unsupported request, and returns the recorded reply for an identical retry without a further charge.
 
 Nothing existing was removed or changed its meaning. `Target` and the grant check moved to `scope.rs` and are exported as before.
 
@@ -156,7 +158,7 @@ The 916 are 72 unit tests, 822 acceptance tests, 13 documentation examples and 9
 | [`runs.rs`](../../crates/ai-studio/tests/runs.rs) | 53 | The walkthrough at the studio. Each right and each limit on its own, retries, endings, jobs and the mock sound |
 | [`acceptance.rs`](../../crates/ai-studio/tests/acceptance.rs) | 31 | The acceptance cases, written by an independent agent from the specification and the public API. See [Independent review](#independent-review) |
 
-Expected values are literals worked out by hand. Two tests go through all 40 commands: each needs exactly the listed rights, and no published change can be selected again.
+The common work tests cover rights and replay for 40 command kinds. Separate tests cover the rights and replay of `MovePart`. Eleven further command kinds require trusted local editing and have explicit work-stage refusal tests.
 
 One test rolls dice. `sums::a_selection_adds_exactly_its_changes_to_the_current_project` stages random batches, edits the project beside them, selects random changes and compares every fact of the result with the current project plus what the chosen changes did. A quarter of its batches move both ends of a tie with other commands between them, and another quarter a note beside a tie. Since the corrections its batches also delete parts and staves and copy the bars of named parts, and every fourth version first loses a part or a staff and copies bars at its end. The suite runs 160 seeds: 37 of the versions copy after such a deletion, and 90 selections hold such a copy. A longer run of 12,000 seeds on the corrected code staged 95,711 changes and made 54,683 selections, 51,663 of them of only a part of the work and 6,035 with a copy after a deletion, without a difference. Before the corrections a run of 11,840 seeds had staged 86,678 changes and made 54,126 selections without one, because it never deleted a part.
 

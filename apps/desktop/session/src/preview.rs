@@ -266,10 +266,13 @@ pub(crate) fn prepare(
     }
     let performed_expressions = expressions::performed(plan.notes(), &written_expressions)?;
     let transitions = transitions::Endpoints::new(project, verified_repeats)?;
-    let planned = if performed_expressions.is_none() && transitions.is_empty() {
+    let planned = if performed_expressions.is_none()
+        && transitions.is_empty()
+        && !plan.notes().iter().any(|note| note.ring_start.is_some())
+    {
         Cow::Borrowed(plan.holds())
     } else {
-        Cow::Owned(plan.holds_with_independent_attacks(|index| {
+        Cow::Owned(plan.preview_holds(|index| {
             performed_expressions
                 .as_ref()
                 .and_then(|gestures| gestures.get(index))

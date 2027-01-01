@@ -471,7 +471,8 @@ mod note_grace_tie_and_marking_commands {
         assert_eq!(snap.timeline().written_tempos().len(), 1);
         assert_eq!(snap.timeline().repeat_markers().len(), 1);
 
-        // Delete grace event and markings.
+        // Remove the grace event and its surrounding markings. The dynamic's
+        // removal is checked separately in editing_core::markings.
         accept(
             &mut service,
             2,
@@ -566,7 +567,7 @@ mod structural_copy_and_delete {
         let (bass_part, bass_staff) = (*part, staves[0]);
         assert_eq!(service.snapshot().score().unwrap().parts().len(), 1);
 
-        // Add a second staff and a second voice on the first staff.
+        // Check the added staff; editing_core::structure checks the added voice.
         let outcome = accept(
             &mut service,
             2,
@@ -730,7 +731,7 @@ mod structural_copy_and_delete {
         );
         assert_eq!(service.snapshot(), &start);
 
-        // Resizing bar 1 to 3/4 would also shift bar 2 -> rejected by clip link (and bar 1 has a note at beat 4!).
+        // Resizing bar 1 to 3/4 rejects the note at beat 4 before moving the linked occurrence.
         let err = service
             .submit(req(
                 &service,
@@ -801,7 +802,7 @@ mod structural_copy_and_delete {
             SourceRange::new(SourceFrame::new(0), SourceFrame::new(48_000)).unwrap()
         );
 
-        // Inserting GridOnly succeeds without touching form; inserting InForm on a repeated target rejects AmbiguousFormPlacement.
+        // InForm insertion before a repeated measure has no unique position in the form.
         accept(
             &mut service,
             5,
@@ -932,7 +933,7 @@ mod structural_copy_and_delete {
         assert_eq!(service.snapshot(), &start);
 
         // Copy bars [1, 2] into bars [3, 4]:
-        // - Replaces n6 in bar 3 (cleaning up old boundary tie n5->n6).
+        // Copied note placement and content are checked in editing_core::copies.
         // - Mints 5 fresh events and 5 fresh notes (distinct from 1..=6).
         // - Reconnects the 2 internal ties (intra-bar in bar 3 and cross-bar bar 3 -> bar 4).
         // - Drops the boundary-crossing tie from copied n5 (bar 4 beat 4 -> nothing).
@@ -1291,21 +1292,60 @@ mod proposals_permissions_and_staleness {
             }
         );
 
-        // 3. RetunePart is OUT OF SCOPE (requires Target::Instrument too!).
-        let err = service
-            .delegate(bar1_grant)
-            .submit(dreq(
-                3,
-                vec![Command::RetunePart {
-                    part: part_id(1),
-                    instrument: FrettedInstrument::standard_guitar(Capo::at_fret(2)).unwrap(),
-                    policy: RetunePolicy::PreserveFrets {
-                        fallback_key: KeySignature::new(0).unwrap(),
-                    },
-                }],
-            ))
-            .unwrap_err();
-        assert!(matches!(err, CommandError::OutOfScope { .. }));
+        let retune = Command::RetunePart {
+            part: part_id(1),
+            instrument: FrettedInstrument::standard_guitar(Capo::at_fret(2)).unwrap(),
+            policy: RetunePolicy::PreserveFrets {
+                fallback_key: KeySignature::new(0).unwrap(),
+            },
+        };
+        let measures = service
+            .snapshot()
+            .timeline()
+            .measures()
+            .iter()
+            .map(Measure::id)
+            .collect();
+        let music_and_markings = vec![
+            Target::Measures {
+                part: part_id(1),
+                measures,
+            },
+            Target::StaffMarkings(staff_id(1)),
+        ];
+        let missing_instrument = service.grant(music_and_markings.clone()).unwrap();
+        assert_eq!(
+            service
+                .delegate(missing_instrument)
+                .submit(dreq(3, vec![retune.clone()])),
+            Err(CommandError::OutOfScope {
+                grant: missing_instrument,
+                dependency: Dependency::Instrument(part_id(1)),
+            })
+        );
+        let enough = service
+            .grant(
+                music_and_markings
+                    .into_iter()
+                    .chain([Target::Instrument(part_id(1))])
+                    .collect(),
+            )
+            .unwrap();
+        let receipt = service
+            .delegate(enough)
+            .submit(dreq(3, vec![retune]))
+            .unwrap();
+        let Outcome::Proposed { proposal } = receipt.outcome else {
+            panic!("expected retune proposal");
+        };
+        let candidate = service.proposal(proposal).unwrap().candidate().unwrap();
+        let retuned = candidate.describe_note(b1_end).unwrap();
+        assert_eq!(retuned.fingering(), Some(fingering(1, 0)));
+        assert_eq!(retuned.midi(), Some(66));
+        assert_eq!(
+            service.snapshot().describe_note(b1_end).unwrap().midi(),
+            Some(64)
+        );
 
         // 4. Grid edit is OUT OF SCOPE.
         let err = service
@@ -1712,7 +1752,7 @@ mod s1_end_to_end_arrangement {
         assert_eq!(kick_desc.percussion(), Some((sound_id(1), "Kick")));
         assert_eq!(kick_desc.midi(), Some(35));
 
-        // Verify full Undo / Redo across the arrangement without error.
+        // Undo and Redo the final percussion remap.
         let latest = service.snapshot().clone();
         accept(&mut service, 5, Action::Undo);
         assert_eq!(
@@ -2402,33 +2442,34 @@ mod review_regression_probes {
             Project::with_media(ProjectId::new(50).unwrap(), timeline, None, media).unwrap();
         let mut svc = CommandService::open(project.clone(), session());
 
-        // Next minted identity would be 102; C6 forbids guessing MeasureId(102) in the same batch.
-        let guessed = Occurrence::new(MeasureId::new(102).unwrap(), 1).unwrap();
-        let err = svc
-            .submit(Request {
-                project: project.id(),
-                session: session(),
-                expected: svc.revision(),
-                operation: op(1),
-                action: edit([
-                    Command::InsertMeasure {
-                        before: None,
-                        length: quarters(4, 1),
-                        time_signature: None,
-                        kind: MeasureKind::Regular,
-                        form: MeasureFormPlacement::InForm,
-                    },
-                    Command::AddClip {
-                        track: TrackId::new(101).unwrap(),
-                        source: SourceId::new(100).unwrap(),
-                        range: SourceRange::new(SourceFrame::new(0), SourceFrame::new(48_000))
-                            .unwrap(),
-                        anchor: Anchor::Beat(PerformancePosition::ORIGIN),
-                        link: Some(guessed),
-                    },
-                ]),
-            })
-            .unwrap_err();
+        let insert = Command::InsertMeasure {
+            before: None,
+            length: quarters(4, 1),
+            time_signature: None,
+            kind: MeasureKind::Regular,
+            form: MeasureFormPlacement::InForm,
+        };
+        let mut control = CommandService::open(project.clone(), session());
+        let Outcome::Edited { results, .. } = accept(&mut control, 1, edit([insert.clone()]))
+        else {
+            panic!("expected the control to insert the measure");
+        };
+        let CommandResult::MeasureInserted { measure } = results[0] else {
+            panic!("expected an issued measure identity");
+        };
+        let guessed = Occurrence::new(measure, 1).unwrap();
+        let clip = Command::AddClip {
+            track: TrackId::new(101).unwrap(),
+            source: SourceId::new(100).unwrap(),
+            range: SourceRange::new(SourceFrame::new(0), SourceFrame::new(48_000)).unwrap(),
+            anchor: Anchor::Beat(PerformancePosition::ORIGIN),
+            link: Some(guessed),
+        };
+        let Outcome::Edited { results, .. } = accept(&mut control, 2, edit([clip.clone()])) else {
+            panic!("the same link is legal once the measure was published");
+        };
+        assert!(matches!(results[0], CommandResult::ClipAdded { .. }));
+        let err = svc.submit(req(&svc, 1, edit([insert, clip]))).unwrap_err();
         assert_eq!(
             err,
             CommandError::Rejected {
@@ -2436,6 +2477,9 @@ mod review_regression_probes {
                 reason: Rejection::MissingOccurrence(guessed),
             }
         );
+        assert_eq!(svc.revision(), librecompose_project_core::Revision::INITIAL);
+        assert_eq!(svc.undo_stack().count(), 0);
+        assert_eq!(svc.redo_stack().count(), 0);
         assert_eq!(svc.snapshot(), &project);
     }
 

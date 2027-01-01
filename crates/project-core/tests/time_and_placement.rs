@@ -804,6 +804,53 @@ mod playback {
     }
 
     #[test]
+    fn coincident_clips_keep_each_track_and_source_in_written_track_order() {
+        let first = TrackId::new(0x8512).unwrap();
+        let second = TrackId::new(0x8511).unwrap();
+        let music = project(
+            Timeline::new(bars(1)).unwrap(),
+            Some(Score::new([g1_part(bar(1))]).unwrap()),
+            Media::new(
+                [
+                    source(TAKE_SOURCE, 48_000, 10_000),
+                    source(LOOP_SOURCE, 24_000, 10_000),
+                ],
+                [
+                    Track::new(first, [clip(0x9012, TAKE_SOURCE, 0, 100, seconds(0))]).unwrap(),
+                    Track::new(second, [clip(0x9011, LOOP_SOURCE, 0, 200, seconds(0))]).unwrap(),
+                ],
+            )
+            .unwrap(),
+        );
+        let entries = listed(&music, 48_000);
+        assert!(
+            matches!(entries[0], PlaybackEvent::Attack { note, frame, .. }
+            if note == NoteId::new(G1).unwrap() && frame == OutputFrame::new(0))
+        );
+        assert_eq!(
+            &entries[1..],
+            [
+                PlaybackEvent::Clip {
+                    track: first,
+                    clip: id(0x9012),
+                    source: SourceId::new(TAKE_SOURCE).unwrap(),
+                    range: frames(0, 100),
+                    start: OutputFrame::new(0),
+                    end: OutputFrame::new(100),
+                },
+                PlaybackEvent::Clip {
+                    track: second,
+                    clip: id(0x9011),
+                    source: SourceId::new(LOOP_SOURCE).unwrap(),
+                    range: frames(0, 200),
+                    start: OutputFrame::new(0),
+                    end: OutputFrame::new(400),
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn a_clip_end_is_rounded_from_its_exact_time() {
         // A 96 kHz source anchored half a 48 kHz frame after the origin. Its
         // first frame sounds at frame 0.5, rounded up to 1, and its end, three

@@ -1288,6 +1288,11 @@ pub struct Page {
     pub caret: usize,
     pub can_undo: bool,
     pub can_redo: bool,
+    #[serde(
+        rename = "undoHistoryTruncated",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub undo_history_truncated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1548,6 +1553,18 @@ pub struct NoteView {
     /// An available new destination selected from the current score.
     #[serde(rename = "tieCandidate", skip_serializing_if = "Option::is_none")]
     pub tie_candidate: Option<Name>,
+    /// MusicXML cannot preserve this incoming tie's written pitch and stop.
+    #[serde(
+        rename = "tieMusicXmlIncomingLimited",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub tie_music_xml_incoming_limited: bool,
+    /// MusicXML cannot preserve this outgoing tie or its offered destination.
+    #[serde(
+        rename = "tieMusicXmlOutgoingLimited",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub tie_music_xml_outgoing_limited: bool,
     /// Written source and kind of the incoming connection.
     #[serde(rename = "transitionFrom", skip_serializing_if = "Option::is_none")]
     pub transition_from: Option<TransitionLink>,

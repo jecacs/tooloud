@@ -206,7 +206,11 @@ pub(crate) fn plan(
                     ));
                 }
                 check_insertion(project, selection.first, received)?;
-                capture.insert(&mut commands, grid.get(selection.first).map(Measure::id))?;
+                capture.insert(
+                    &mut commands,
+                    grid.get(selection.first).map(Measure::id),
+                    selection.first == 0,
+                )?;
             } else {
                 if received != selection.bars.len() {
                     return Err(refuse(
@@ -246,7 +250,7 @@ pub(crate) fn plan(
             let after = selection.first + selection.bars.len();
             check_insertion(project, after, selection.bars.len())?;
             let capture = selection.capture()?;
-            capture.insert(&mut commands, grid.get(after).map(Measure::id))?;
+            capture.insert(&mut commands, grid.get(after).map(Measure::id), false)?;
         }
         BarCommand::InsertBefore | BarCommand::InsertAfter => {
             let (before, neighbour) = if action.command == BarCommand::InsertBefore {
@@ -263,8 +267,11 @@ pub(crate) fn plan(
             };
             check_insertion(project, before, count)?;
             let anchor = grid.get(before).map(Measure::id);
-            for _ in 0..count {
-                push(&mut commands, insert(anchor, meter))?;
+            for index in 0..count {
+                push(
+                    &mut commands,
+                    insert(anchor, meter, before == 0 && index == 0),
+                )?;
             }
         }
         BarCommand::Delete => selection.delete(project, &mut commands)?,
@@ -676,14 +683,18 @@ impl Capture {
         &self,
         commands: &mut Vec<Command>,
         before: Option<MeasureId>,
+        inherit_opening: bool,
     ) -> Result<(), Refusal> {
         if self.new_ids + self.bars.len() > MAX_NEW_IDS {
             return Err(bar_limit());
         }
         let mut placements = Vec::with_capacity(self.bars.len());
-        for bar in &self.bars {
+        for (index, bar) in self.bars.iter().enumerate() {
             let insert_at = commands.len();
-            push(commands, insert(before, bar.meter))?;
+            push(
+                commands,
+                insert(before, bar.meter, inherit_opening && index == 0),
+            )?;
             placements.push(bar.place(commands, MeasureRef::Inserted(insert_at))?);
         }
         self.place_links(commands, &placements)
@@ -801,13 +812,17 @@ pub(crate) fn supported_meter(beats: i64, unit: i64) -> Option<TimeSignature> {
     }
 }
 
-fn insert(before: Option<MeasureId>, meter: TimeSignature) -> Command {
+fn insert(before: Option<MeasureId>, meter: TimeSignature, inherit_opening: bool) -> Command {
     Command::InsertMeasure {
         before,
         length: meter.nominal_length(),
         time_signature: Some(meter),
         kind: MeasureKind::Regular,
-        form: MeasureFormPlacement::InForm,
+        form: if inherit_opening {
+            MeasureFormPlacement::InFormWithOpeningContext
+        } else {
+            MeasureFormPlacement::InForm
+        },
     }
 }
 

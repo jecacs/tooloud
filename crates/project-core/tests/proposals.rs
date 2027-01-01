@@ -1775,6 +1775,32 @@ mod delegates {
             ))
             .unwrap();
         assert_eq!(approved.revision, Revision::new(1));
+        let Outcome::Edited { transaction, .. } = approved.outcome else {
+            panic!("expected an approved transaction");
+        };
+        let action = Action::UndoTransaction(transaction);
+        let current = service.snapshot().clone();
+        // Reuse the operation identity already bound by this delegate's proposal.
+        for operation in [1, 7] {
+            assert_eq!(
+                service.delegate(grant).submit(request(
+                    approved.revision,
+                    operation,
+                    action.clone()
+                )),
+                Err(CommandError::Denied)
+            );
+        }
+        assert_eq!(service.snapshot(), &current);
+        assert_eq!(service.revision(), approved.revision);
+        assert_eq!(service.undo_stack().collect::<Vec<_>>(), [transaction]);
+        assert_eq!(service.redo_stack().count(), 0);
+        service
+            .submit(request(approved.revision, 7, action))
+            .unwrap();
+        assert_eq!(service.snapshot(), &g1_project());
+        assert_eq!(service.undo_stack().count(), 0);
+        assert_eq!(service.redo_stack().collect::<Vec<_>>(), [transaction]);
     }
 
     #[test]

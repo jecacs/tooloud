@@ -80,12 +80,20 @@ export function matchesBendProjection(
                 ? cell
                 : {
                     ...cell,
-                    notes: cell.notes.map(({ tieCandidate, transitionCandidate, ...tone }) => {
-                      if (tone.note !== note) return tone;
-                      if (received && sameBend(tone.bend, expected)) matches += 1;
-                      const { bend: _bend, ...written } = tone;
-                      return written;
-                    }),
+                    notes: cell.notes.map(
+                      ({
+                        tieCandidate,
+                        transitionCandidate,
+                        tieMusicXmlIncomingLimited,
+                        tieMusicXmlOutgoingLimited,
+                        ...tone
+                      }) => {
+                        if (tone.note !== note) return tone;
+                        if (received && sameBend(tone.bend, expected)) matches += 1;
+                        const { bend: _bend, ...written } = tone;
+                        return written;
+                      },
+                    ),
                   },
             ),
           })),

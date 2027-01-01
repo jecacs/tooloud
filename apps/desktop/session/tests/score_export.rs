@@ -1032,3 +1032,70 @@ fn an_opened_project_with_multiple_tempos_exports_exact_offsets_and_a_rounding_l
     }
     assert_eq!(read(host, &page), page);
 }
+
+#[test]
+fn the_tie_hint_agrees_with_musicxml_review_and_its_file_boundary() {
+    for case in ["matching", "cross-string", "respelt"] {
+        let sandbox = Sandbox::new();
+        let host = &mut sandbox.host();
+        let page = ok(
+            host,
+            &json!({"call":"open","score":"guitar","page":window()}),
+        );
+        let at = |onset| {
+            json!({"staff":page["staff"],"voice":1,
+            "measure":page["score"]["measures"][0]["measure"],"onset":onset})
+        };
+        let fret = |onset, string, fret| {
+            json!({"do":"insertFret","at":at(onset),
+            "value":{"base":"quarter","dots":0},"stop":{"string":string,"fret":fret}})
+        };
+        let second = match case {
+            "cross-string" => fret("1", 2, 5),
+            "respelt" => {
+                json!({"do":"insertWritten","at":at("1"),"value":{"base":"quarter","dots":0},
+                "pitch":{"step":"F","alteration":-1,"octave":5},"string":1})
+            }
+            _ => fret("1", 1, 0),
+        };
+        let page = submit(
+            host,
+            &page,
+            1,
+            json!({"do":"edit","edits":[fret("0",1,0),second]}),
+        );
+        let cells = &page["score"]["parts"][0]["staves"][0]["bars"][0]["voices"][0]["cells"];
+        let left = &cells[0]["notes"][0];
+        let right = &cells[1]["notes"][0];
+        assert_eq!(left["tieCandidate"], right["note"]);
+        assert_eq!(left["midi"], 64);
+        assert_eq!(right["midi"], 64);
+        let limited = case != "matching";
+        assert_eq!(
+            left.get("tieMusicXmlOutgoingLimited").is_some(),
+            limited,
+            "{case}"
+        );
+        let tied = submit(
+            host,
+            &page,
+            2,
+            json!({"do":"edit","edits":[{"do":"setTie",
+            "from":left["note"],"to":right["note"],"enabled":true}]}),
+        );
+        let req = request(&tied, 3, "musicXml", "tied");
+        if limited {
+            let blocked = result(host, &req, "blocked");
+            assert_eq!(blocked["issues"][0]["code"], "musicXmlTieUnsupported");
+            assert_eq!(blocked["issues"][0]["bar"], 1);
+            assert!(sandbox.files().is_empty());
+        } else {
+            let ready = result(host, &req, "ready");
+            assert!(sandbox.files().is_empty());
+            result(host, &approve(&req, &ready), "written");
+            let xml = fs::read_to_string(sandbox.exports.join("tied.musicxml")).unwrap();
+            assert!(xml.contains(r#"<tie type="start"/>"#));
+            assert!(xml.contains(r#"<tie type="stop"/>"#));
+        }
+    }
+}

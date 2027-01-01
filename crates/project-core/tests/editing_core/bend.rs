@@ -735,7 +735,7 @@ fn only_the_local_editor_can_set_bends_and_unrelated_approvals_preserve_them() {
     let work = delegate.open(Playability::Report).unwrap();
     assert_eq!(
         delegate.stage(work, WorkRevision::INITIAL, &[command]),
-        Err(WorkError::OutOfScope { command: 0 })
+        Err(WorkError::UnsupportedCommand { command: 0 })
     );
     assert_eq!(service.snapshot(), &start);
     assert_eq!(service.revision(), Revision::INITIAL);

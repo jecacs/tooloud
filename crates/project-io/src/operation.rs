@@ -127,6 +127,11 @@ pub enum Edit {
         before: Option<MeasureId>,
         meter: TimeSignature,
     },
+    /// Inserts a regular first measure, inheriting the existing opening markings.
+    InsertOpeningMeasure {
+        before: MeasureId,
+        meter: TimeSignature,
+    },
     /// Sets an existing regular measure to the nominal length of 2/4, 3/4,
     /// 4/4, 6/8, 9/8 or 12/8.
     SetMeter {
@@ -284,6 +289,13 @@ impl From<Edit> for Command {
                 time_signature: Some(meter),
                 kind: MeasureKind::Regular,
                 form: MeasureFormPlacement::InForm,
+            },
+            Edit::InsertOpeningMeasure { before, meter } => Self::InsertMeasure {
+                before: Some(before),
+                length: meter.nominal_length(),
+                time_signature: Some(meter),
+                kind: MeasureKind::Regular,
+                form: MeasureFormPlacement::InFormWithOpeningContext,
             },
             Edit::SetMeter { measure, meter } => Self::SetMeasureLength {
                 measure,
@@ -450,6 +462,13 @@ impl TryFrom<&Command> for Edit {
                 kind: MeasureKind::Regular,
                 form: MeasureFormPlacement::InForm,
             } if length == meter.nominal_length() => Self::InsertMeasure { before, meter },
+            Command::InsertMeasure {
+                before: Some(before),
+                length,
+                time_signature: Some(meter),
+                kind: MeasureKind::Regular,
+                form: MeasureFormPlacement::InFormWithOpeningContext,
+            } if length == meter.nominal_length() => Self::InsertOpeningMeasure { before, meter },
             Command::SetMeasureLength {
                 measure,
                 length,
@@ -1269,6 +1288,7 @@ enum EditRecord {
     DeleteNote(Id),
     DeleteEvent(Id),
     InsertMeasure(Option<Id>, (u8, u8)),
+    InsertOpeningMeasure(Id, (u8, u8)),
     SetMeter(Id, (u8, u8)),
     SetRepeatSection {
         #[serde(
@@ -1610,6 +1630,10 @@ impl EditRecord {
                 before.map(|id| Hex(id.to_bytes())),
                 (meter.numerator(), meter.denominator()),
             ),
+            Edit::InsertOpeningMeasure { before, meter } => Self::InsertOpeningMeasure(
+                Hex(before.to_bytes()),
+                (meter.numerator(), meter.denominator()),
+            ),
             Edit::SetMeter { measure, meter } => Self::SetMeter(
                 Hex(measure.to_bytes()),
                 (meter.numerator(), meter.denominator()),
@@ -1788,6 +1812,10 @@ impl EditRecord {
             },
             Self::InsertMeasure(before, (top, bottom)) => Edit::InsertMeasure {
                 before: before.map(|id| MeasureId::from_bytes(id.0)).transpose()?,
+                meter: TimeSignature::new(top, bottom)?,
+            },
+            Self::InsertOpeningMeasure(before, (top, bottom)) => Edit::InsertOpeningMeasure {
+                before: MeasureId::from_bytes(before.0)?,
                 meter: TimeSignature::new(top, bottom)?,
             },
             Self::SetMeter(measure, (top, bottom)) => Edit::SetMeter {
@@ -1982,13 +2010,19 @@ fn validate_edits(edits: &[Edit]) -> Result<(), Error> {
                 0
             }
             Edit::InsertNote { .. } => 2,
-            Edit::InsertRest { .. } | Edit::AddChordTone { .. } | Edit::InsertMeasure { .. } => 1,
+            Edit::InsertRest { .. }
+            | Edit::AddChordTone { .. }
+            | Edit::InsertMeasure { .. }
+            | Edit::InsertOpeningMeasure { .. } => 1,
             Edit::PlaceEvent { measure, notes, .. } => {
                 if notes.len() > MAX_PLACED_TONES {
                     return Err(Error::Limit("placed chord tones"));
                 }
                 if let MeasureRef::Inserted(source) = *measure
-                    && !matches!(edits[..index].get(source), Some(Edit::InsertMeasure { .. }))
+                    && !matches!(
+                        edits[..index].get(source),
+                        Some(Edit::InsertMeasure { .. } | Edit::InsertOpeningMeasure { .. })
+                    )
                 {
                     return Err(Error::Invalid("inserted measure reference"));
                 }
@@ -2094,7 +2128,7 @@ fn validate_assignments(intent: &Intent, assigned: &[Assigned]) -> Result<(), Er
                 }
                 issued(note.to_bytes())?;
             }
-            Edit::InsertMeasure { .. } => {
+            Edit::InsertMeasure { .. } | Edit::InsertOpeningMeasure { .. } => {
                 let Some(Assigned::Measure(measure)) = assigned.next() else {
                     return Err(mismatch());
                 };
@@ -2343,6 +2377,7 @@ impl Recorded {
                     matches!(
                         edit,
                         Edit::InsertMeasure { .. }
+                            | Edit::InsertOpeningMeasure { .. }
                             | Edit::DeleteMeasure { .. }
                             | Edit::PlaceEvent { .. }
                             | Edit::AddPart { .. }

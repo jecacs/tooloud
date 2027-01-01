@@ -136,7 +136,15 @@ function writtenBar({
         cell.kind === "notes"
           ? {
               ...cell,
-              notes: cell.notes.map(({ tieCandidate: _tie, transitionCandidate: _transition, ...tone }) => tone),
+              notes: cell.notes.map(
+                ({
+                  tieCandidate: _tie,
+                  transitionCandidate: _transition,
+                  tieMusicXmlIncomingLimited: _incoming,
+                  tieMusicXmlOutgoingLimited: _outgoing,
+                  ...tone
+                }) => tone,
+              ),
             }
           : cell,
       ),

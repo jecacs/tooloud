@@ -537,6 +537,23 @@ fn later_commands_of_the_batch_find_the_notes_behind_a_new_bar() {
     assert_eq!(grid, order);
     assert_eq!(timeline.form().collect::<Vec<_>>(), order);
 
+    assert_eq!(
+        timeline.repeat_markers(),
+        [RepeatMarker::new(
+            bar(1),
+            BarlineStart::RepeatStart,
+            BarlineEnd::Normal,
+            None
+        )]
+    );
+    assert_eq!(
+        timeline.written_tempos(),
+        [WrittenTempo::new(
+            at(1, 0, 1),
+            TempoMark::quarter(r(120, 1)).unwrap()
+        )]
+    );
+
     let parts = committed.after.score().unwrap().parts();
     let before = start.score().unwrap().parts();
     assert_eq!(parts[0], before[0]);

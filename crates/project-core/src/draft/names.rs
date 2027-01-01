@@ -29,6 +29,68 @@ pub(crate) enum Named {
 }
 
 impl Draft<'_> {
+    /// Whether delegated work supports the command before resolving any target.
+    pub(crate) fn supports_work(command: &Command) -> bool {
+        match command {
+            Command::InsertMeasure {
+                form: MeasureFormPlacement::InFormWithOpeningContext,
+                ..
+            }
+            | Command::SetSongMetadata { .. }
+            | Command::SetSection { .. }
+            | Command::PlaceEvent { .. }
+            | Command::SetLetRing { .. }
+            | Command::SetPalmMute { .. }
+            | Command::SetArticulation { .. }
+            | Command::SetVibrato { .. }
+            | Command::SetBend { .. }
+            | Command::SetTremoloBarVibrato { .. }
+            | Command::SetTransition { .. }
+            | Command::SetRepeatSection { .. } => false,
+            Command::InsertNote { .. }
+            | Command::InsertRest { .. }
+            | Command::AddChordTone { .. }
+            | Command::ChangeFret { .. }
+            | Command::ChangeWrittenPitch { .. }
+            | Command::ChangeDuration { .. }
+            | Command::DeleteEvent { .. }
+            | Command::SetTempo { .. }
+            | Command::RemoveTempo { .. }
+            | Command::ChangeForm { .. }
+            | Command::AddClip { .. }
+            | Command::SplitClip { .. }
+            | Command::UnlinkClip { .. }
+            | Command::ChangePercussionSound { .. }
+            | Command::RetunePart { .. }
+            | Command::RemapPercussion { .. }
+            | Command::ChangeAccidental { .. }
+            | Command::DeleteNote { .. }
+            | Command::InsertGraceNote { .. }
+            | Command::DeleteGraceEvent { .. }
+            | Command::AddTie { .. }
+            | Command::RemoveTie { .. }
+            | Command::SetClef { .. }
+            | Command::RemoveClef { .. }
+            | Command::SetWrittenKey { .. }
+            | Command::RemoveWrittenKey { .. }
+            | Command::SetDynamic { .. }
+            | Command::RemoveDynamic { .. }
+            | Command::SetWrittenTempo { .. }
+            | Command::RemoveWrittenTempo { .. }
+            | Command::SetRepeatMarkers { .. }
+            | Command::AddPart { .. }
+            | Command::DeletePart { .. }
+            | Command::MovePart { .. }
+            | Command::AddStaff { .. }
+            | Command::DeleteStaff { .. }
+            | Command::AddVoice { .. }
+            | Command::InsertMeasure { .. }
+            | Command::SetMeasureLength { .. }
+            | Command::DeleteMeasure { .. }
+            | Command::CopyMeasures { .. } => true,
+        }
+    }
+
     /// Checks the targets a command names before it runs, in order. References
     /// to earlier commands of the batch name nothing of their own.
     pub(crate) fn names_only(
@@ -40,18 +102,6 @@ impl Draft<'_> {
         let mut edits_cell =
             |cell: Option<Cell>| cell.is_some_and(|cell| name(Access::Edit, music(cell)));
         match *command {
-            // These operations require a trusted local edit.
-            Command::SetSongMetadata { .. }
-            | Command::SetSection { .. }
-            | Command::SetRepeatSection { .. }
-            | Command::PlaceEvent { .. }
-            | Command::SetLetRing { .. }
-            | Command::SetPalmMute { .. }
-            | Command::SetArticulation { .. }
-            | Command::SetVibrato { .. }
-            | Command::SetBend { .. }
-            | Command::SetTremoloBarVibrato { .. }
-            | Command::SetTransition { .. } => false,
             Command::InsertNote {
                 voice, position, ..
             }
@@ -98,6 +148,10 @@ impl Draft<'_> {
             | Command::RemoveWrittenTempo { .. }
             | Command::SetRepeatMarkers { .. } => name(Access::Edit, Dependency::Grid),
             // A measure that joins the form moves every pass after it.
+            Command::InsertMeasure {
+                form: MeasureFormPlacement::InFormWithOpeningContext,
+                ..
+            } => false,
             Command::InsertMeasure { form, .. } => {
                 name(Access::Edit, Dependency::Grid)
                     && (form == MeasureFormPlacement::GridOnly
@@ -254,6 +308,8 @@ impl Draft<'_> {
                         measures: source.clone(),
                     })
             }
+            // Trusted-local kinds never name readable work targets.
+            _ => false,
         }
     }
 

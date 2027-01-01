@@ -3,10 +3,10 @@
 use super::{Draft, build_measures, invalid_marking, issue};
 use crate::validation::fits_measure;
 use crate::{
-    ClefChange, CommandResult, Dependency, DynamicMark, InstrumentAssignment, KeyChange, Measure,
-    MeasureFormPlacement, MeasureId, MeasureKind, OrdinaryLength, Part, PartId, Rejection,
-    RepeatMarker, Score, Staff, StaffId, StructureError, TimeSignature, Timeline, ValueError,
-    Voice, VoiceNumber, VoiceSlot, WrittenTempo,
+    ClefChange, CommandResult, Dependency, DynamicMark, InstrumentAssignment, KeyChange,
+    LocalOffset, Measure, MeasureFormPlacement, MeasureId, MeasureKind, MeasurePosition,
+    OrdinaryLength, Part, PartId, Rejection, RepeatMarker, Score, Staff, StaffId, StructureError,
+    TimeSignature, Timeline, ValueError, Voice, VoiceNumber, VoiceSlot, WrittenTempo,
 };
 
 impl Draft<'_> {
@@ -251,6 +251,23 @@ impl Draft<'_> {
         kind: MeasureKind,
         form_placement: MeasureFormPlacement,
     ) -> Result<(), Rejection> {
+        let inherit = form_placement == MeasureFormPlacement::InFormWithOpeningContext;
+        if inherit {
+            let opening = &self.timeline.measures()[0];
+            if before != Some(opening.id())
+                || opening.is_pickup()
+                || opening
+                    .time_signature()
+                    .is_none_or(|meter| meter.nominal_length() != opening.actual_length())
+                || kind != MeasureKind::Regular
+                || time_signature.is_none_or(|meter| meter.nominal_length() != length)
+                || !self.timeline.is_linear()
+                || self.timeline.tempo().changes().len() != 1
+                || !self.timeline.written_tempos().is_empty()
+            {
+                return Err(Rejection::InvalidOpeningInsertion);
+            }
+        }
         if let Some(target) = before
             && (self.created_measures.contains(&target) || !self.measures.contains_key(&target))
         {
@@ -280,6 +297,7 @@ impl Draft<'_> {
         let mut order: Vec<MeasureId> = self.timeline.form().collect();
         match form_placement {
             MeasureFormPlacement::GridOnly => {}
+            MeasureFormPlacement::InFormWithOpeningContext => order.insert(0, new_id),
             MeasureFormPlacement::InForm => match before {
                 None => order.push(new_id),
                 Some(target) => {
@@ -304,6 +322,9 @@ impl Draft<'_> {
             )
             .map_err(Rejection::Form)?;
         self.check_clip_links(&candidate)?;
+        if let Some(opening) = before.filter(|_| inherit) {
+            self.copy_opening_markings(opening, new_id)?;
+        }
 
         self.identities = identities;
         self.created_measures.insert(new_id);
@@ -312,6 +333,62 @@ impl Draft<'_> {
         self.index = None;
         self.results
             .push(CommandResult::MeasureInserted { measure: new_id });
+        Ok(())
+    }
+
+    fn copy_opening_markings(
+        &mut self,
+        source: MeasureId,
+        target: MeasureId,
+    ) -> Result<(), Rejection> {
+        let start = MeasurePosition::new(source, LocalOffset::ZERO);
+        let target = MeasurePosition::new(target, LocalOffset::ZERO);
+        for part in 0..self.parts.len() {
+            for index in 0..self.parts[part].staves().len() {
+                let staff = &self.parts[part].staves()[index];
+                let clef = staff
+                    .clefs()
+                    .first()
+                    .filter(|mark| mark.position() == start);
+                let key = staff
+                    .key_changes()
+                    .first()
+                    .filter(|mark| mark.measure() == source);
+                let dynamics = staff.dynamics();
+                let opening = dynamics.iter().take_while(|mark| mark.position() == start);
+                let dynamic_count = opening.clone().count();
+                if clef.is_none() && key.is_none() && dynamic_count == 0 {
+                    continue;
+                }
+
+                let id = staff.id();
+                if staff.clefs().len() + usize::from(clef.is_some()) > Staff::MAX_CLEFS {
+                    return Err(invalid_marking(StructureError::TooManyClefs(id)));
+                }
+                if staff.key_changes().len() + usize::from(key.is_some()) > Staff::MAX_KEY_CHANGES {
+                    return Err(invalid_marking(StructureError::TooManyKeyChanges(id)));
+                }
+                if dynamics.len() + dynamic_count > Staff::MAX_DYNAMICS {
+                    return Err(invalid_marking(StructureError::TooManyDynamics(id)));
+                }
+
+                let clefs = clef
+                    .into_iter()
+                    .map(|mark| ClefChange::new(target, mark.clef()))
+                    .chain(staff.clefs().iter().copied())
+                    .collect();
+                let keys = key
+                    .into_iter()
+                    .map(|mark| KeyChange::new(target.measure(), mark.written()))
+                    .chain(staff.key_changes().iter().copied())
+                    .collect();
+                let dynamics = opening
+                    .map(|mark| DynamicMark::new(target, mark.voice_scope(), mark.dynamic()))
+                    .chain(dynamics.iter().copied())
+                    .collect();
+                self.replace_staff_markings(part, index, clefs, keys, dynamics);
+            }
+        }
         Ok(())
     }
 

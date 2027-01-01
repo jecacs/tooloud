@@ -303,6 +303,7 @@ fn commit(before: &Project, commands: Vec<Command>) -> Committed {
     let mut service = open(before);
     let receipt = accept(&mut service, 1, edit(commands));
     let Outcome::Edited {
+        transaction,
         region,
         results,
         diagnostics,
@@ -314,9 +315,15 @@ fn commit(before: &Project, commands: Vec<Command>) -> Committed {
     };
     let after = service.snapshot().clone();
     assert_eq!(service.undo_stack().len(), 1);
-    accept(&mut service, 2, Action::Undo);
+    let undone = accept(&mut service, 2, Action::Undo);
+    assert!(matches!(undone.outcome, Outcome::Undone {
+        undone, region: returned, placement: movements, ..
+    } if undone == transaction && returned == region && movements == placement));
     assert_eq!(service.snapshot(), before);
-    accept(&mut service, 3, Action::Redo);
+    let redone = accept(&mut service, 3, Action::Redo);
+    assert!(matches!(redone.outcome, Outcome::Redone {
+        redone, region: returned, placement: movements, ..
+    } if redone == transaction && returned == region && movements == placement));
     assert_eq!(service.snapshot(), &after);
     Committed {
         after,

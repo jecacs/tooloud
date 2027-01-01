@@ -6,8 +6,9 @@ use std::{
 };
 
 use librecompose_project_core::{
-    Command, Event, FrettedArticulation, LocalOffset, Measure, MeasureId, Note, NoteContent,
-    NoteId, NoteRef, Occurrence, Project, Score, Timeline, VoiceSlot,
+    Command, Event, Fingering, FrettedArticulation, LocalOffset, Measure, MeasureId, Note,
+    NoteContent, NoteDescription, NoteId, NoteRef, Occurrence, Project, Score, SpelledPitch,
+    Timeline, VoiceSlot,
 };
 
 use crate::{Refusal, refuse};
@@ -245,6 +246,11 @@ impl<'a> Ties<'a> {
 
 pub(crate) fn linear(timeline: &Timeline) -> bool {
     timeline.is_linear()
+}
+
+/// The written pitch and stop MusicXML can preserve together on a tie.
+pub(crate) fn musicxml_tone(note: &NoteDescription) -> Option<(SpelledPitch, Fingering)> {
+    Some((note.written()?, note.fingering()?))
 }
 
 fn pitched_midi(note: &Note) -> Option<u8> {

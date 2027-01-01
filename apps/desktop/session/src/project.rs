@@ -187,6 +187,31 @@ impl Document {
         }
     }
 
+    pub(crate) fn undo_history_truncated(&self) -> bool {
+        match self {
+            Self::Scratch(service) => service
+                .as_ref()
+                .as_ref()
+                .expect("scratch service")
+                .undo_history_truncated(),
+            Self::Managed(project) => project.writer.undo_history_truncated(),
+        }
+    }
+
+    pub(crate) fn history_points(
+        &self,
+        transaction: librecompose_project_core::TransactionId,
+    ) -> &[librecompose_project_core::HistoryPoint] {
+        match self {
+            Self::Scratch(service) => service
+                .as_ref()
+                .as_ref()
+                .expect("scratch service")
+                .history_points(transaction),
+            Self::Managed(project) => project.writer.history_points(transaction),
+        }
+    }
+
     pub(crate) fn session(&self) -> SessionId {
         match self {
             Self::Scratch(service) => service

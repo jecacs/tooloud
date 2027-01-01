@@ -2,6 +2,7 @@ use librecompose_desktop_session::{
     Host, Pitch,
     proposal::{Access, Candidate, Error, Permit, Status},
 };
+use librecompose_project_core::FrettedArticulation;
 use serde_json::{Value as Json, json};
 
 fn call(host: &mut Host, request: Json) -> Json {
@@ -80,6 +81,115 @@ fn refret(page: &Json, id: u128, part: usize, fret: u8) -> Json {
             {"do":"changeFret","note":name(page, part),"stop":{"string":1,"fret":fret}}
         ]}),
     )
+}
+
+fn first_preview_key(host: &mut Host, page: &Json) -> Json {
+    let plan = ok(
+        host,
+        json!({
+            "call": "preview", "session": session(page),
+            "revision": page["score"]["revision"], "rate": 48_000
+        }),
+    );
+    let part = &page["score"]["parts"][0]["part"];
+    plan["holds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hold| hold["part"] == *part && hold["start"] == 0)
+        .expect("the first attack of the refretted part")["key"]
+        .clone()
+}
+
+#[test]
+fn a_refret_review_distinguishes_the_stop_from_the_performed_attack() {
+    for (mark, from, to, stopped, performed, touch) in [
+        (None, 12, 7, [76, 71], [76, 71], [None, None]),
+        (
+            Some("naturalHarmonic"),
+            12,
+            7,
+            [76, 71],
+            [76, 83],
+            [Some(12), Some(7)],
+        ),
+        (
+            Some("artificialHarmonic"),
+            1,
+            2,
+            [65, 66],
+            [77, 78],
+            [Some(13), Some(14)],
+        ),
+    ] {
+        let start = |host: &mut Host| {
+            let page = open(host, 100);
+            let page = done(host, refret(&page, 1, 0, from));
+            if let Some(mark) = mark {
+                let edit = intent(
+                    &page,
+                    2,
+                    json!({"do":"edit","edits":[
+                        {"do":"setArticulation","note":name(&page, 0),"articulation":mark,"enabled":true}
+                    ]}),
+                );
+                return done(host, edit);
+            }
+            page
+        };
+        let mut host = Host::default();
+        let original = start(&mut host);
+        let before_key = first_preview_key(&mut host, &original);
+        let permit = host
+            .grant_refret(
+                session(&original),
+                revision(&original),
+                name(&original, 0),
+                Access::ReadAndPropose,
+            )
+            .unwrap();
+        let mut caller = host.refret_caller(&permit).unwrap();
+        assert_eq!(caller.read(name(&original, 0)).unwrap().midi, stopped[0]);
+        assert_eq!(caller.read(name(&original, 1)), Err(Error::Unavailable));
+        if mark == Some("naturalHarmonic") {
+            assert!(matches!(
+                caller.propose(8, revision(&original), name(&original, 0), 8),
+                Err(Error::InvalidRefret)
+            ));
+        }
+        let candidate = caller
+            .propose(9, revision(&original), name(&original, 0), to)
+            .unwrap();
+        let review = host.review_refret(&candidate).unwrap();
+        assert_eq!([review.before().midi, review.after().midi], stopped);
+        assert_eq!(read(&mut host, &original), original);
+        host.approve_refret(&candidate, &review, 10, revision(&original))
+            .unwrap();
+        let applied = read(&mut host, &original);
+        let after_key = first_preview_key(&mut host, &applied);
+        assert_eq!([before_key, after_key], performed.map(|key| json!(key)));
+        let attacks = [review.before_attack(), review.after_attack()];
+        assert_eq!(attacks.map(|attack| attack.key), performed, "{mark:?}");
+        assert_eq!(
+            attacks.map(|attack| attack.touch.map(|fret| fret.get())),
+            touch
+        );
+        let articulation = match mark {
+            Some("naturalHarmonic") => Some(FrettedArticulation::NaturalHarmonic),
+            Some("artificialHarmonic") => Some(FrettedArticulation::ArtificialHarmonic),
+            None => None,
+            _ => unreachable!(),
+        };
+        assert_eq!(attacks.map(|attack| attack.articulation), [articulation; 2]);
+
+        let mut manual_host = Host::default();
+        let manual_basis = start(&mut manual_host);
+        let manual = done(&mut manual_host, refret(&manual_basis, 10, 0, to));
+        assert_eq!(applied["score"]["parts"], manual["score"]["parts"]);
+        assert_eq!(name(&applied, 0), name(&original, 0));
+        let undone = done(&mut host, intent(&applied, 11, json!({"do":"undo"})));
+        assert_eq!(undone["score"]["parts"], original["score"]["parts"]);
+    }
 }
 
 #[test]

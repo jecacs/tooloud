@@ -40,7 +40,7 @@ use librecompose_project_core::{
     Event, EventId, EventRef, Fingering, Fret, FrettedArticulation, KeySignature, LocalOffset,
     MeasureId, MeasurePosition, NoteId, NoteInput, OperationId, Outcome, Playability, Project,
     Receipt, RegionSpan, Rejection, Request, Revision, SectionLabel, SessionId, SongMetadata,
-    StaffId, StringNumber, VoiceNumber, VoiceSlot, WrittenValue,
+    StaffId, StringNumber, TransactionId, VoiceNumber, VoiceSlot, WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -177,7 +177,11 @@ impl Host {
         let repaired = wish.reclamp(session.snapshot());
         match focus {
             Some(Focus::Created(voice)) => wish.activate(voice),
-            Some(Focus::Restored(span)) if !repaired => wish.follow(session.snapshot(), &span),
+            Some(Focus::Restored(transaction, region)) if !repaired => wish.follow_history(
+                session.snapshot(),
+                &region,
+                session.editor.history_points(transaction),
+            ),
             _ => {
                 if let Some(number) = bar
                     && matches!(&reply, Reply::Done { revision, .. } if *revision == session.revision().get().to_string())
@@ -307,7 +311,7 @@ struct Accepted<T> {
 
 enum Focus {
     Created(VoiceSlot),
-    Restored(RegionSpan),
+    Restored(TransactionId, Vec<RegionSpan>),
 }
 
 /// Why an action did not become a request to the core.
@@ -396,6 +400,7 @@ impl Session {
             undo > 0,
             redo > 0,
         );
+        page.undo_history_truncated = self.editor.undo_history_truncated();
         page.project = self.editor.managed().map(project::Managed::status);
         page.tabbed = self.tab.as_ref().map(|_| true);
         page.scratch_dirty = self.tab.as_ref().map(Tab::scratch_dirty);
@@ -713,22 +718,21 @@ impl Session {
                 Err(Refused::Action(refusal)) => return Ok((Reply::Refused { refusal }, None)),
             },
         };
-        let focus = self.submission_focus(&receipt);
         let reply = Reply::Done {
             operation: intent.operation,
             revision: receipt.revision.get().to_string(),
             change: self.change(&receipt),
         };
-        Ok((reply, focus))
+        Ok((reply, self.submission_focus(receipt)))
     }
 
-    fn submission_focus(&self, receipt: &Receipt) -> Option<Focus> {
+    fn submission_focus(&self, receipt: Receipt) -> Option<Focus> {
         let project = self.snapshot();
         if receipt.revision != project.revision() {
             return None;
         }
         let score = project.score()?;
-        match &receipt.outcome {
+        match receipt.outcome {
             Outcome::Edited { results, .. } => {
                 let voice = match results.as_slice() {
                     [CommandResult::PartAdded { part, .. }] => {
@@ -740,14 +744,8 @@ impl Session {
                 };
                 score.voice(voice).map(|_| Focus::Created(voice))
             }
-            Outcome::Undone { region, .. } | Outcome::Redone { region, .. } => region
-                .iter()
-                .find(|span| {
-                    score.voice(span.voice).is_some()
-                        && project.timeline().measure(span.measure).is_some()
-                })
-                .copied()
-                .map(Focus::Restored),
+            Outcome::Undone { region, undone, .. } => Some(Focus::Restored(undone, region)),
+            Outcome::Redone { region, redone, .. } => Some(Focus::Restored(redone, region)),
             _ => None,
         }
     }

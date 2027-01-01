@@ -1016,6 +1016,73 @@ mod retries {
     use super::*;
 
     #[test]
+    fn unsupported_work_reports_the_command_without_changing_charges() {
+        let mut desk = Desk::new();
+        let key = desk.start(every_right(), AMPLE);
+        let operation = desk.operation();
+        let ring = |target| Command::SetLetRing {
+            note: target,
+            enabled: true,
+        };
+        let request = open(vec![ring(note(G1))]);
+        let before = desk.state();
+        let budget = desk.left(key);
+        let failed = desk
+            .studio
+            .caller(AGENT)
+            .submit(key, operation, request.clone());
+        assert_eq!(
+            failed,
+            Err(Refusal::Project(WorkError::UnsupportedCommand {
+                command: 0
+            }))
+        );
+        let charged = (budget.0 - 1, budget.1 - 1, budget.2);
+        assert_eq!(desk.left(key), charged);
+        assert_eq!(
+            desk.studio.caller(AGENT).submit(key, operation, request),
+            failed
+        );
+        assert_eq!(
+            desk.studio
+                .caller(AGENT)
+                .submit(key, operation, open(vec![ring(note(PIANO_C4))])),
+            Err(Refusal::OperationConflict(operation))
+        );
+        assert_eq!(desk.left(key), charged);
+        assert_eq!(desk.ask(key, open(vec![ring(note(PIANO_C4))])), failed);
+        assert_eq!(desk.left(key), (budget.0 - 2, budget.1 - 2, budget.2));
+        assert_eq!(
+            desk.ask(key, open(vec![piano_d4()])),
+            Err(Refusal::Project(WorkError::OutOfScope { command: 0 }))
+        );
+        assert_eq!(desk.left(key), (budget.0 - 3, budget.1 - 3, budget.2));
+        assert!(desk.status(key).versions.is_empty());
+        let (version, changes) = desk.open(key, vec![g1_to(2)]);
+        assert_eq!(changes.len(), 1);
+        for first in [piano_d4(), g1_to(3)] {
+            let failure = desk.ask(
+                key,
+                RunAction::Stage {
+                    on: version,
+                    commands: vec![first, ring(note(0xFFFF))],
+                },
+            );
+            assert_eq!(
+                failure,
+                Err(Refusal::Project(WorkError::UnsupportedCommand {
+                    command: 1
+                }))
+            );
+            assert_eq!(desk.status(key).versions, [version]);
+        }
+        assert_eq!(desk.left(key), (budget.0 - 6, budget.1 - 8, budget.2));
+        assert_eq!(desk.state(), before);
+        desk.edit(ring(note(G1)));
+        assert!(desk.project().describe_note(note(G1)).unwrap().let_ring());
+    }
+
+    #[test]
     fn an_identical_retry_returns_the_first_reply_and_costs_nothing() {
         let mut desk = Desk::new();
         let key = desk.start(every_right(), LIMITS);

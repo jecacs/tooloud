@@ -1274,6 +1274,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             >
               <Icon name="redo" />
             </Tool>
+            {state?.page.undoHistoryTruncated && <span role="status">Older edits reached the 64-edit Undo limit.</span>}
           </fieldset>
         </div>
         <Transport editor={editor} state={state} onNavigate={navigate} />

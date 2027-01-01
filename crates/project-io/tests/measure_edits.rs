@@ -1035,3 +1035,203 @@ fn budget_refusal_precedes_publication_and_the_maximum_batch_recovers() {
     assert!(writer.recovery_offer().is_some());
     assert_eq!(writer.history(), (0, 0));
 }
+
+#[test]
+fn opening_insertion_round_trips_marks_and_its_latest_durable_receipt() {
+    let directory = TempProject::new().unwrap();
+    let fixture = score_only();
+    let opening_profile = Project::new(
+        fixture.id(),
+        fixture
+            .timeline()
+            .clone()
+            .with_tempo(librecompose_project_core::TempoMap::default()),
+        fixture.score().cloned(),
+    )
+    .unwrap();
+    let mut writer = Writer::create(directory.path(), opening_profile, &[]).unwrap();
+    let left = writer.current().unwrap().score().unwrap().parts()[1].staves()[1].id();
+    let position = at(1, 0);
+    let staff_and_voice = |voice, dynamic| Command::SetDynamic {
+        staff: left,
+        position,
+        voice,
+        dynamic,
+    };
+    let solo = librecompose_project_core::VoiceNumber::new(1).unwrap();
+    let key = KeySignature::new(-2).unwrap();
+    let set = next(
+        &writer,
+        1,
+        edit(vec![
+            Command::SetClef {
+                staff: left,
+                position,
+                clef: Clef::Bass,
+            },
+            Command::SetWrittenKey {
+                staff: left,
+                measure: bar(1),
+                key,
+            },
+            staff_and_voice(None, Dynamic::P),
+            staff_and_voice(Some(solo), Dynamic::F),
+            Command::SetDynamic {
+                staff: left,
+                position: at(1, 1),
+                voice: Some(solo),
+                dynamic: Dynamic::Mf,
+            },
+        ]),
+    );
+    writer.submit_editor(set).unwrap().unwrap();
+    let v1 = save(&mut writer, 2);
+    let before = writer.current().unwrap().clone();
+    let meter = TimeSignature::COMMON_TIME;
+    let ordinary = writer.request(
+        op(3),
+        Intent::Edit(vec![Edit::InsertMeasure {
+            before: Some(bar(1)),
+            meter,
+        }]),
+    );
+    let durable = writer.request(
+        op(3),
+        Intent::Edit(vec![
+            Edit::InsertOpeningMeasure {
+                before: bar(1),
+                meter,
+            },
+            place(
+                VoiceSlot::new(left, solo),
+                MeasureRef::Inserted(0),
+                LocalOffset::ZERO,
+                vec![],
+            ),
+        ]),
+    );
+    let bytes = durable.to_bytes().unwrap();
+    let wire = std::str::from_utf8(&bytes).unwrap();
+    assert!(
+        wire.contains(r#"{"insert_opening_measure":["00800000000000000000000000000001",[4,4]]}"#),
+        "{wire}"
+    );
+    assert!(
+        std::str::from_utf8(&ordinary.to_bytes().unwrap())
+            .unwrap()
+            .contains(r#"{"insert_measure":["00800000000000000000000000000001",[4,4]]}"#)
+    );
+    assert_eq!(Durable::from_bytes(&bytes).unwrap(), durable);
+    let request = editor_request(&durable);
+    let inserted = writer.submit_editor(request.clone()).unwrap().unwrap();
+    let receipt = writer.lookup(&durable).unwrap().unwrap();
+    let Effect::Edited(_, assigned) = &receipt.effect else {
+        panic!("{receipt:?}")
+    };
+    let [Assigned::Measure(new), Assigned::PlacedEvent(_)] = assigned.as_slice() else {
+        panic!("{assigned:?}")
+    };
+    let new = *new;
+    let check = |project: &Project| {
+        assert_eq!(project.timeline().measures()[0].id(), new);
+        assert_eq!(project.timeline().measures()[1].id(), bar(1));
+        assert_eq!(project.written_key_at(left, new), Some(key));
+        let target = MeasurePosition::new(new, LocalOffset::ZERO);
+        assert_eq!(project.clef_at(left, target), Some(Clef::Bass));
+        let lane = &project.score().unwrap().parts()[1].staves()[1];
+        assert_eq!(
+            lane.dynamics()
+                .iter()
+                .filter(|mark| mark.position().measure() == new)
+                .map(|mark| (mark.position().offset(), mark.voice_scope(), mark.dynamic()))
+                .collect::<Vec<_>>(),
+            [
+                (LocalOffset::ZERO, None, Dynamic::P),
+                (LocalOffset::ZERO, Some(solo), Dynamic::F)
+            ]
+        );
+        assert_eq!(
+            project.dynamic_at(VoiceSlot::new(left, solo), at(1, 1)),
+            Some(Dynamic::Mf)
+        );
+        assert_eq!(project.describe_note(g1()).unwrap().event, g1_event());
+    };
+    check(writer.current().unwrap());
+    assert_eq!(writer.submit_editor(request.clone()).unwrap(), None);
+    assert!(matches!(
+        writer.submit_editor(editor_request(&ordinary)),
+        Err(Error::OperationConflict)
+    ));
+    assert_eq!(writer.current().unwrap().revision(), inserted.revision);
+
+    // Reopen while this exact operation is still the latest work receipt.
+    drop(writer);
+    let mut writer = Writer::open(directory.path()).unwrap();
+    assert_eq!(writer.lookup(&durable).unwrap(), Some(receipt));
+    assert!(writer.submit_editor(request).unwrap().is_none());
+    let offer = writer.recovery_offer().unwrap();
+    check(writer.recovery_snapshot(&offer).unwrap());
+    writer.accept_recovery(&offer).unwrap();
+    check(writer.current().unwrap());
+    let v2 = save(&mut writer, 5);
+    assert_ne!(v1, v2);
+    assert_eq!(writer.version(v1).unwrap().project, before);
+    drop(writer);
+    let writer = Writer::open(directory.path()).unwrap();
+    check(writer.current().unwrap());
+}
+
+#[test]
+fn undo_truncation_survives_adoption_save_and_restore_until_a_fresh_open() {
+    let directory = TempProject::new().unwrap();
+    let mut editor = Some(CommandService::open(
+        score_only(),
+        SessionId::new(47).unwrap(),
+    ));
+    let service = editor.as_mut().unwrap();
+    for step in 1..=65 {
+        let Intent::Edit(edits) = fixture::fret(2 + ((step - 1) % 2) as u8) else {
+            unreachable!()
+        };
+        service
+            .submit(Request {
+                project: service.snapshot().id(),
+                session: service.session(),
+                operation: op(step),
+                expected: service.revision(),
+                action: edit(edits.into_iter().map(Command::from).collect()),
+            })
+            .unwrap();
+    }
+    assert!(service.undo_history_truncated());
+    let mut writer = Writer::adopt(directory.path(), &mut editor).unwrap();
+    assert!(editor.is_none());
+    assert!(writer.undo_history_truncated());
+    assert_eq!(writer.history(), (64, 0));
+    let original = writer.current().unwrap().clone();
+    let first = save(&mut writer, 66);
+    assert_eq!(writer.history(), (64, 0));
+    assert!(writer.undo_history_truncated());
+    let edited = writer.request(op(67), fixture::fret(4));
+    writer.submit(&edited).unwrap();
+    let changed = writer.current().unwrap().clone();
+    let second = save(&mut writer, 68);
+    assert_ne!(first, second);
+    let restore = writer.request(op(69), Intent::Restore(first));
+    writer.submit(&restore).unwrap();
+    assert_eq!(writer.current(), Some(&original));
+    assert!(writer.undo_history_truncated());
+    writer
+        .submit_editor(next(&writer, 70, Action::Undo))
+        .unwrap();
+    assert_eq!(writer.current(), Some(&changed));
+    assert_eq!(writer.history(), (63, 1));
+    drop(writer);
+    let writer = Writer::open(directory.path()).unwrap();
+    assert_eq!(writer.current(), Some(&changed));
+    assert_eq!(writer.history(), (0, 0));
+    assert!(!writer.undo_history_truncated());
+    assert_eq!(writer.version(first).unwrap().project, original);
+    assert_eq!(writer.version(second).unwrap().project, changed);
+    assert!(writer.lookup(&edited).unwrap().is_some());
+}

@@ -767,12 +767,11 @@ fn lanes_and_window_authorize_both_issued_names_and_keep_a_chord_sibling_indepen
     let descending = set(&mut host, &lane_one, 4, "pullOff");
     assert_link(&descending, 0, 0, 1, "pullOff");
     let mut sibling_facts = sibling.clone();
+    let sibling_fields = sibling_facts.as_object_mut().unwrap();
+    assert_eq!(sibling_fields.remove("tieCandidate"), Some(to.clone()));
     assert_eq!(
-        sibling_facts
-            .as_object_mut()
-            .unwrap()
-            .remove("tieCandidate"),
-        Some(to.clone())
+        sibling_fields.remove("tieMusicXmlOutgoingLimited"),
+        Some(json!(true))
     );
     assert_eq!(tone(&descending, 0, 0, 2), &sibling_facts);
 

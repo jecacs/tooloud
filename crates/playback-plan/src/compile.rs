@@ -175,6 +175,7 @@ pub(super) fn compile(
                 let dead = articulation == Some(FrettedArticulation::Dead);
                 // Tied chains keep their full release. For a single note, set the
                 // release in musical time before mapping it through the tempo map.
+                let mut ring_start = None;
                 if segments.len() == 1 {
                     let overflow = || Error::Time(TempoError::ArithmeticOverflow);
                     let length = description.length.value();
@@ -192,6 +193,7 @@ pub(super) fn compile(
                     let articulated_release = if let Some(length) = shortened_length {
                         Some(position.checked_add(length).ok_or_else(overflow)?)
                     } else if let Some(&offset) = let_ring.get(&note) {
+                        ring_start = Some(release);
                         Some(timeline.position(occurrence, offset).ok_or_else(overflow)?)
                     } else {
                         None
@@ -231,6 +233,8 @@ pub(super) fn compile(
                     first_frame: frame,
                     end_frame: release_frame,
                     segments,
+                    string: description.fingering().map(|stop| stop.string()),
+                    ring_start,
                 });
             }
             PlaybackEvent::Clip {
@@ -267,6 +271,7 @@ pub(super) fn compile(
     let holds = holds(
         &notes,
         |_| true,
+        |_| false,
         |attack, held_by| {
             diagnostics.push(Diagnostic::SuppressedAttack { attack, held_by });
         },
@@ -483,17 +488,26 @@ fn resolve_span(
 pub(super) fn holds(
     notes: &[PerformedNote],
     mut can_group: impl FnMut(usize) -> bool,
+    mut keep_onset: impl FnMut(usize) -> bool,
     mut suppressed: impl FnMut(PerformedId, PerformedId),
 ) -> Vec<Hold> {
     let mut holds: Vec<Hold> = Vec::new();
-    let mut latest = BTreeMap::<(Route, u8), usize>::new();
+    let mut groups = BTreeMap::<(Route, u8), Vec<usize>>::new();
     for (index, note) in notes.iter().enumerate() {
         let key = (note.route, note.key);
-        let grouped = !note.dead && can_group(index);
-        if grouped
-            && let Some(&held) = latest.get(&key)
-            && note.start < holds[held].end
-        {
+        let mut group = (!note.dead && can_group(index)).then(|| groups.entry(key).or_default());
+        let target = group.as_mut().and_then(|active| {
+            // A newer split can expire before an earlier overlapping group.
+            // Each index is added and retired at most once.
+            while let Some(&held) = active.last() {
+                if note.start < holds[held].end {
+                    return (note.start == holds[held].start || !keep_onset(index)).then_some(held);
+                }
+                active.pop();
+            }
+            None
+        });
+        if let Some(held) = target {
             let hold = &mut holds[held];
             suppressed(
                 note.segments[0].id,
@@ -505,8 +519,8 @@ pub(super) fn holds(
                 hold.end_frame = note.end_frame;
             }
         } else {
-            if grouped {
-                latest.insert(key, holds.len());
+            if let Some(active) = group {
+                active.push(holds.len());
             }
             holds.push(Hold {
                 contributors: vec![index],
@@ -522,6 +536,63 @@ pub(super) fn holds(
         }
     }
     holds
+}
+
+pub(super) fn preview_holds(
+    notes: &[PerformedNote],
+    mut independent: impl FnMut(usize) -> bool,
+) -> Vec<Hold> {
+    let grouped: Vec<_> = (0..notes.len()).map(|index| !independent(index)).collect();
+    let mut releases: Vec<_> = notes
+        .iter()
+        .filter_map(|note| {
+            Some((
+                note.ring_start?,
+                note.end,
+                (note.route, note.key),
+                note.string?,
+            ))
+        })
+        .collect();
+    releases.sort_by_key(|&(start, ..)| start);
+    let mut releases = releases.into_iter().peekable();
+    let mut active = HashMap::<_, HashMap<StringNumber, PerformancePosition>>::new();
+    let mut distinct_onsets = HashSet::new();
+    for (index, note) in notes.iter().enumerate() {
+        while let Some(&(start, end, key, string)) = releases.peek() {
+            if start > note.start {
+                break;
+            }
+            releases.next();
+            active
+                .entry(key)
+                .or_default()
+                .entry(string)
+                .and_modify(|latest| *latest = (*latest).max(end))
+                .or_insert(end);
+        }
+        let key = (note.route, note.key);
+        if grouped[index]
+            && !note.dead
+            && let Some(string) = note.string
+            && active.get(&key).is_some_and(|strings| {
+                strings
+                    .iter()
+                    .any(|(&held, &end)| held != string && end > note.start)
+            })
+        {
+            distinct_onsets.insert((key, note.start));
+        }
+    }
+    holds(
+        notes,
+        |index| grouped[index],
+        |index| {
+            let note = &notes[index];
+            distinct_onsets.contains(&((note.route, note.key), note.start))
+        },
+        |_, _| {},
+    )
 }
 
 fn place_sustain(

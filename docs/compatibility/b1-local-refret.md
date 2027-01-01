@@ -11,7 +11,7 @@ cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline --
 ```
 
 1. Open **Guitar duo** as a new scratch tab. The first note on Guitar 1 is an open E on string 1. Its written pitch is E5 and it sounds at MIDI 64. Use the tab name, the working revision and the note name from the ordinary editor page.
-2. Offer A at fret 2 and B at fret 3. The current score still shows fret 0. Neither choice adds an Undo step. Review can show A as F♯5 at MIDI 66 and B as G5 at MIDI 67.
+2. Offer A at fret 2 and B at fret 3. The current score still shows fret 0. Neither choice adds an Undo step. The review shows A as F♯5 at MIDI 66 and B as G5 at MIDI 67.
 3. Edit the first note of Guitar 2 manually to fret 5. Approve A with the current working revision. The first note of Guitar 1 retains its identity and rhythm. Its written pitch and TAB stop now agree with a manual refret. Guitar 2 stays at MIDI 69.
 4. Undo once. Guitar 1 returns to the open string and Guitar 2 keeps the manual change. Repeating the accepted approval returns the original transaction and leaves Redo available. B stays stale because the first note changed, even though its old pitch is back.
 
@@ -24,6 +24,8 @@ cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline --
 | Tab's command service | Stage each alternative in a separate [work version](../../crates/project-core/src/service/work.rs). Recheck the live review, grant and recorded dependencies when [committing the selected change](../../crates/project-core/src/service.rs). Own the single Undo and Redo history. |
 
 Only an ordinary fretted note without a tie or playability finding in a measure that plays once qualifies. The caller cannot address another chord member, browse a full measure, or obtain other notes, labels or files. Switching tabs keeps the original attachment. Matching names on another window confer no access.
+
+The trusted score review includes the stopped MIDI key and the score-derived attack key. For a natural harmonic at fret 7 on the first string, the stop is MIDI 71 and the attack is MIDI 83. The review also identifies the articulation and harmonic touch fret. The scoped caller continues to read the stopped values from its frozen basis.
 
 A new proposal needs the original basis to remain current. An existing choice may survive unrelated edits. Its open status says it has yet to be withdrawn or consumed. Approval still checks freshness. A replacement review supersedes the earlier one. Withdrawal before acceptance wins. A late cancellation leaves accepted music and history alone.
 

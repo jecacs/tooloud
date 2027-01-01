@@ -14,6 +14,8 @@ The continuation can start a page while the source lies on the previous page. Th
 
 At 120 BPM two contiguous tied quarters give one attack lasting a second. The first attack determines the velocity. The [playback plan](../../crates/playback-plan/src/compile.rs) remains responsible for duration and rearticulation.
 
+The selected tone shows which tie has a MusicXML export limit, including an offered next note. MusicXML export in Too Loud requires matching written spelling and fingering at both ends. An equal-pitch tie across two strings can still be edited, saved and played as one held tone.
+
 [Whole-bar editing](measure-session.md) keeps internal edges only. A capture of just the first bar of a two-bar tie contains no link to the original destination. Paste and Duplicate use zero-based command and tone indices to resolve fresh endpoint IDs in the same transaction. Each recreated tie counts toward the 256-command limit. An insertion that would split a surviving tie is refused. Unrelated ties stay in place.
 
 ## Storage

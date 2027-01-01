@@ -765,4 +765,25 @@ fn a_work_version_with_structure_read_and_edit_can_stage_select_and_approve() {
     let receipt = submit(&mut service, 1, Action::Approve { proposal, review });
     assert!(matches!(receipt.outcome, Outcome::Edited { .. }));
     assert_order(service.snapshot(), &[3, 1, 2]);
+    for undone in [false, true] {
+        if undone {
+            submit(&mut service, 2, Action::Undo);
+            assert_order(service.snapshot(), &[1, 2, 3]);
+        }
+        let current = service.snapshot().clone();
+        let stacks = history(&service);
+        assert_eq!(
+            service.select(work, staged, &chosen),
+            Err(WorkError::BaseChanged {
+                work,
+                changed: vec![Dependency::Document, Dependency::ScoreStructure]
+            })
+        );
+        assert_eq!(
+            service.work_delegate(grant).select(work, staged, &chosen),
+            Err(WorkError::Withheld)
+        );
+        assert_eq!(service.snapshot(), &current);
+        assert_eq!(history(&service), stacks);
+    }
 }

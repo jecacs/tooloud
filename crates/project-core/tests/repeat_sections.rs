@@ -524,7 +524,7 @@ fn grid_and_form_grants_do_not_authorize_the_repeat_section_command() {
     let work = delegate.open(Playability::Report).unwrap();
     assert_eq!(
         delegate.stage(work, WorkRevision::INITIAL, &[command]),
-        Err(WorkError::OutOfScope { command: 0 })
+        Err(WorkError::UnsupportedCommand { command: 0 })
     );
     assert_eq!(
         service.work(work).unwrap().revision(),

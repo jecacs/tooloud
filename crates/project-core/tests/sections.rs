@@ -301,7 +301,7 @@ fn grants_hide_labels_and_delete_with_the_same_authorization_on_any_bar() {
         let direct = set(bar(2), Some("Intro"));
         assert_eq!(
             delegate.stage(work, WorkRevision::INITIAL, std::slice::from_ref(&direct)),
-            Err(WorkError::OutOfScope { command: 0 })
+            Err(WorkError::UnsupportedCommand { command: 0 })
         );
         let revision = delegate
             .stage(work, WorkRevision::INITIAL, &[delete])

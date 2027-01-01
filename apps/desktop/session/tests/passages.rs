@@ -1280,16 +1280,31 @@ mod managed {
                 }),
             ),
         );
-        let token = token(&source, 14);
-        assert_eq!(captured["beatClipboard"], json!({"token":token,"count":4}));
+        let four_token = token(&source, 14);
+        assert_eq!(
+            captured["beatClipboard"],
+            json!({"token":four_token,"count":4})
+        );
         let limited = refused(
             host,
-            paste(&target, 14, "0", &token, false),
+            paste(&target, 14, "0", &four_token, false),
             "beatStorageLimit",
         );
         assert_eq!(limited["page"], target);
         assert_eq!(limited["beatClipboard"], captured["beatClipboard"]);
         assert_eq!(read(host, &source), source);
         assert_eq!(read(host, &target), target);
+
+        let one = done(host, copy(&source, 15, "0", &four_token));
+        let one_token = token(&source, 15);
+        assert_eq!(one["beatClipboard"], json!({"token":one_token,"count":1}));
+        let accepted = done(host, paste(&target, 14, "0", &one_token, false));
+        assert_eq!(cell(&accepted["page"], "0")["notes"][0]["midi"], 67);
+        assert_eq!(accepted["page"]["canUndo"], true);
+        assert_ne!(
+            accepted["page"]["score"]["revision"],
+            target["score"]["revision"]
+        );
+        assert_eq!(accepted["beatClipboard"], one["beatClipboard"]);
     }
 }

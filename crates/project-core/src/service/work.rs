@@ -244,10 +244,7 @@ impl CommandService {
             .candidate()
             .clone()
             .with_identity_sequence(self.snapshot.identity_sequence());
-        let admitted = self
-            .live_grant(grant)?
-            .admits(&start, commands)
-            .map_err(|command| WorkError::OutOfScope { command })?;
+        let admitted = self.live_grant(grant)?.admits(&start, commands)?;
         let (checked, issued) = build(&start, commands, playability);
         self.retire(issued);
         if checked?.candidate.is_none() {
@@ -511,7 +508,8 @@ impl WorkDelegate<'_> {
     /// The batch follows the rules of [`Action::Edit`](crate::Action::Edit).
     /// Everything its commands name must lie within the grant, which is
     /// checked before any of them runs, and so must everything that each
-    /// change then writes. New entities take identities from the project's one
+    /// change then writes. A trusted-local command kind is rejected before
+    /// any named target is checked. New entities take identities from the project's one
     /// record, so no other version, proposal or edit ever receives the same
     /// ones. The project is not published and its history does not change. A
     /// batch that leaves the music of the version as it was keeps the work
@@ -524,7 +522,8 @@ impl WorkDelegate<'_> {
     ///
     /// Returns the errors of [`WorkDelegate::view`],
     /// [`WorkError::StaleWork`], [`WorkError::TooManyChanges`],
-    /// [`WorkError::OutOfScope`], or [`WorkError::Command`] when a command
+    /// [`WorkError::UnsupportedCommand`], [`WorkError::OutOfScope`], or
+    /// [`WorkError::Command`] when a command
     /// fails, the result breaks its playability promise or a write lies
     /// outside the grant. [`WorkError::Withheld`] replaces a reason that could
     /// name music the grant does not show. The version keeps its last
@@ -538,7 +537,7 @@ impl WorkDelegate<'_> {
         self.own(work)?;
         let result = self.service.stage(work, expected, commands);
         // A failed stage left the candidate as it was.
-        result.map_err(|error| self.told(work, commands, &[], error))
+        result.map_err(|error| self.told(work, Some(commands), &[], error))
     }
 
     /// Makes a proposal of the selected changes, as
@@ -561,21 +560,21 @@ impl WorkDelegate<'_> {
     ) -> Result<ProposalId, WorkError> {
         self.own(work)?;
         let result = self.service.select(work, expected, changes);
-        result.map_err(|error| self.told(work, &[], changes, error))
+        result.map_err(|error| self.told(work, None, changes, error))
     }
 
     /// Returns what the holder may learn of a refusal: the error itself when
     /// the grant shows everything that the request and the error name, and
-    /// [`WorkError::Withheld`] otherwise. `commands` are those of a stage and
-    /// `changes` those of a selection. The candidate of the version stands
-    /// for the music that the holder knows.
+    /// [`WorkError::Withheld`] otherwise. A stage checks the work candidate.
+    /// A selection checks current main, so its score-wide capacity failure
+    /// cannot be explained using the candidate's read scope.
     ///
     /// Every kind of error is listed, so a new one is withheld or told by a
     /// decision and not by default.
     fn told(
         &self,
         work: WorkVersionId,
-        commands: &[Command],
+        stage: Option<&[Command]>,
         changes: &[ChangeId],
         error: WorkError,
     ) -> WorkError {
@@ -588,12 +587,13 @@ impl WorkDelegate<'_> {
             WorkError::Command(reason) => {
                 let chosen = changes.iter().filter_map(|&id| version.change(id));
                 let writes = chosen.flat_map(|change| &change.effect().writes);
-                held.shows(music, writes) && held.may_tell(music, commands, reason)
+                held.shows(music, writes) && held.may_tell(music, stage, reason)
             }
             // What no longer fits is decided by music the change never read.
             WorkError::NotRepeatable { .. } => false,
             // These tell of the request and of the holder's own work.
-            WorkError::OutOfScope { .. }
+            WorkError::UnsupportedCommand { .. }
+            | WorkError::OutOfScope { .. }
             | WorkError::Withheld
             | WorkError::UnknownWork(_)
             | WorkError::WorkDiscarded(_)

@@ -5,8 +5,8 @@ mod compile;
 use librecompose_project_core::{
     ClipId, EventId, InstrumentAssignment, MeasureId, NoteId, Occurrence, OutputFrame, PartId,
     PercussionSoundId, PerformancePosition, PlaybackError, Project, ProjectId, Revision,
-    SampleRate, SessionId, SourceId, SourceRange, TempoError, TempoMark, TimeSignature, TrackId,
-    Unplaced, VoiceSlot,
+    SampleRate, SessionId, SourceId, SourceRange, StringNumber, TempoError, TempoMark,
+    TimeSignature, TrackId, Unplaced, VoiceSlot,
 };
 
 /// Maximum written descriptions, performed note occurrences plus clips, and
@@ -88,6 +88,10 @@ pub struct PerformedNote {
     pub first_frame: OutputFrame,
     pub end_frame: OutputFrame,
     pub segments: Vec<Segment>,
+    /// The physical string of the root attack, when fretted.
+    pub string: Option<StringNumber>,
+    /// Start of the actual extension beyond the original release.
+    pub ring_start: Option<PerformancePosition>,
 }
 
 /// One prepared attack interval. Contributor indices refer to [`ScorePlan::notes`].
@@ -258,7 +262,18 @@ impl ScorePlan {
         &self,
         mut independent: impl FnMut(usize) -> bool,
     ) -> Vec<Hold> {
-        compile::holds(&self.notes, |index| !independent(index), |_, _| {})
+        compile::holds(
+            &self.notes,
+            |index| !independent(index),
+            |_| false,
+            |_, _| {},
+        )
+    }
+
+    /// Projects local preview holds with distinct plucks during another string's
+    /// active Let ring extension. The ordinary MIDI holds remain unchanged.
+    pub fn preview_holds(&self, independent: impl FnMut(usize) -> bool) -> Vec<Hold> {
+        compile::preview_holds(&self.notes, independent)
     }
 
     pub fn clips(&self) -> &[PlacedClip] {
