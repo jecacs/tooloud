@@ -109,7 +109,7 @@ async function openGranted(label: string, filter?: ExportFilter, library?: strin
       if (call.call === "scoreExport") exports.push(call);
       const answer = await (call.call === "scoreExport" && filter ? filter(call, forward) : forward());
       if (page.isClosed()) return;
-      if (answer === null) await route.abort();
+      if (answer === null) await window.abortExpectedRequest(route);
       else await route.fulfill({ contentType: "application/json", body: answer });
     });
     await page.reload();

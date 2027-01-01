@@ -166,7 +166,7 @@ interface TrackMenu {
   readonly stillPlaced: StructurePlacement;
 }
 
-function trackControlVisible(control: HTMLElement): boolean {
+function trackControlVisible(control: HTMLElement, revealClippedRow = false): boolean {
   if (
     !control.isConnected ||
     control.closest("[inert]") ||
@@ -180,7 +180,7 @@ function trackControlVisible(control: HTMLElement): boolean {
   let top = 0;
   let right = window.innerWidth;
   let bottom = window.innerHeight;
-  const map = control.closest(".overview-map");
+  const map = control.closest<HTMLElement>(".overview-map");
   const header = map?.querySelector("thead .overview-track");
   if (header) top = Math.max(top, header.getBoundingClientRect().bottom);
   for (const selector of [".overview-map", ".global-view", ".inspector-page", ".inspector"]) {
@@ -192,7 +192,21 @@ function trackControlVisible(control: HTMLElement): boolean {
     right = Math.min(right, viewport.left + pane.clientLeft + pane.clientWidth);
     bottom = Math.min(bottom, viewport.top + pane.clientTop + pane.clientHeight);
   }
-  if (bounds.left < left || bounds.top < top || bounds.right > right || bounds.bottom > bottom) return false;
+  if (bounds.left < left || bounds.right > right) return false;
+  if (bounds.top < top || bounds.bottom > bottom) {
+    if (!revealClippedRow || !map) return false;
+    const visibleTop = Math.max(bounds.top, top);
+    const visibleBottom = Math.min(bounds.bottom, bottom);
+    const x = bounds.left + bounds.width / 2;
+    if (
+      visibleBottom <= visibleTop ||
+      !control.contains(document.elementFromPoint(x, (visibleTop + visibleBottom) / 2))
+    )
+      return false;
+    // Bring the clicked part of the row into its map, preserving the stricter placement check for edits.
+    map.scrollTop += bounds.top < top ? Math.floor(bounds.top - top) : Math.ceil(bounds.bottom - bottom);
+    return trackControlVisible(control);
+  }
   // The modal makes the background inert to hit testing while we check an unsubmitted edit.
   return (
     Boolean(document.querySelector(".track-actions-dialog[open]")) ||
@@ -262,6 +276,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   }, []);
   const structurePlacement = useRef<StructurePlacement | null>(null);
   const [trackMenu, setTrackMenu] = useState<TrackMenu | null>(null);
+  const [trackActionNotice, setTrackActionNotice] = useState<EditorState | null>(null);
   const pendingTrackFocus = useRef<{
     readonly menu: TrackMenu;
     readonly dialog: HTMLDialogElement;
@@ -351,10 +366,13 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const [inspectorPage, setInspectorPage] = useState<InspectorPage>("Track");
   const sessionReady = state !== null;
   const activation = useRef({ ticket: 0, pending: 0, focus: 0 });
+  const [navigationVersion, setNavigationVersion] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: retire navigation when the active editor changes
   useLayoutEffect(() => {
+    const pending = activation.current.pending > 0;
     const clock = { ticket: 0, pending: 0, focus: 0 };
     activation.current = clock;
+    if (pending) setNavigationVersion((version) => version + 1);
     setContext(null);
     setTrackMenu(null);
     return () => {
@@ -381,15 +399,14 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const duringNavigation = async <T,>(run: () => Promise<T>): Promise<T> => {
     const clock = activation.current;
     clock.pending += 1;
-    if (clock.pending === 1) setBarContextReady(null);
+    if (clock.pending === 1) setNavigationVersion((version) => version + 1);
     try {
       return await run();
     } finally {
       clock.pending -= 1;
       if (clock === activation.current && clock.pending === 0) {
-        // Navigation within an installed drawing can settle without another layout or scroll event.
-        const live = editor.state();
-        setBarContextReady(live && barContextPlacement.current?.(live, true) ? live : null);
+        // A move within the installed drawing may otherwise settle without a layout or scroll event.
+        setNavigationVersion((version) => version + 1);
       }
     }
   };
@@ -581,7 +598,12 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     const part = activeTrack(source).part.part;
     const stillBound = () => matchesRow() && trackControlVisible(button);
     const placement = captureStructurePlacement(source, stillActive);
-    if (!placement || !stillBound()) return false;
+    if (!placement || !matchesRow()) return false;
+    if (!trackControlVisible(button, entry === "row")) {
+      if (entry === "row") setTrackActionNotice(source);
+      return false;
+    }
+    setTrackActionNotice(null);
     const stillPlaced: StructurePlacement = (live) =>
       mapPointer.current === null &&
       placement(live) &&
@@ -920,11 +942,8 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     [tuningDraft],
   );
 
-  const navigate = async (gesture: Gesture, onReveal?: () => void) => {
-    if (revealHiddenDraft.current?.()) {
-      onReveal?.();
-      return;
-    }
+  const navigate = async (gesture: Gesture) => {
+    if (revealHiddenDraft.current?.()) return;
     await duringNavigation(async () => {
       const awaitingAnswer = () => {
         const problem = editor.state()?.problem;
@@ -962,7 +981,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     }
     return leavesWindow(live, gesture) ? navigate(gesture) : editor.perform(gesture, live.page.score);
   };
-  const goToBar = (bar: number, onReveal?: () => void) => navigate({ do: "goto", bar }, onReveal);
+  const goToBar = (bar: number) => navigate({ do: "goto", bar });
 
   useEffect(() => {
     const changed = () => {
@@ -1337,6 +1356,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             onEditingBlocked={setEditingBlocked}
             onBarActionsBlocked={setBarActionsBlocked}
             navigationPending={navigationPending}
+            navigationVersion={navigationVersion}
             performInScore={performInScore}
             goToBar={goToBar}
             sectionBlocked={sectionBlocked}
@@ -1352,6 +1372,11 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
               )
             }
           />
+        )}
+        {state && trackActionNotice === state && (
+          <div className="document-feedback" role="alert">
+            Scroll the track into view and reopen Track actions.
+          </div>
         )}
         {structureFeedback?.editor === editor && (
           <div className="document-feedback structure-feedback">
@@ -1493,7 +1518,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
         />
       )}
       <footer className="bar">
-        {state && <Position goToBar={goToBar} state={state} />}
+        {state && <Position key={state.page.score.session} goToBar={goToBar} state={state} />}
         {state && <BarStatus state={state} />}
         {state && <Keys state={state} />}
       </footer>
@@ -1879,22 +1904,24 @@ function DocumentStrip({
 }
 
 /** Shows where the caret is. Another bar number moves it there. */
-function Position({
-  goToBar,
-  state,
-}: {
-  goToBar: (bar: number, onReveal?: () => void) => Promise<void>;
-  state: EditorState;
-}) {
+function Position({ goToBar, state }: { goToBar: (bar: number) => Promise<void>; state: EditorState }) {
   const { number } = currentStop(state);
+  const field = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState<{ bar: number; value: string } | null>(null);
+  useLayoutEffect(() => {
+    // A checked navigation can settle while the musician is already entering another bar.
+    if (field.current === document.activeElement) return;
+    setDraft((current) => (current?.bar === number ? current : null));
+  }, [number]);
+
   return (
     <form
       className="position"
       onSubmit={(event) => {
         event.preventDefault();
-        const form = event.currentTarget;
-        const bar = Number(new FormData(form).get("bar")?.toString().trim() || Number.NaN);
-        if (Number.isInteger(bar)) void goToBar(bar, () => form.reset());
+        const bar = draft === null ? number : Number(draft.value.trim() || Number.NaN);
+        setDraft(null);
+        if (Number.isInteger(bar)) void goToBar(bar);
         focusScore();
       }}
     >
@@ -1903,9 +1930,13 @@ function Position({
         <label>
           Bar{" "}
           <input
-            key={`${state.page.score.session}:${number}`}
+            ref={field}
             name="bar"
-            defaultValue={number}
+            value={draft?.value ?? number}
+            onChange={(event) => setDraft({ bar: number, value: event.currentTarget.value })}
+            onBlur={() => {
+              if (draft && draft.bar !== number) setDraft(null);
+            }}
             inputMode="numeric"
             size={3}
             autoComplete="off"

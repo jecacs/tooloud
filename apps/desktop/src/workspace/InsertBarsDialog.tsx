@@ -35,8 +35,7 @@ export function InsertBarsDialog({
   const edge = placement === "insertBefore" ? from : to;
   const neighbor = score.measures.find(({ measure, number }) => measure === edge.measure && number === edge.number);
   const inherited = neighbor?.meter ? meterName(neighbor.meter) : null;
-  const meter =
-    BAR_CONTEXT_METERS.find((option) => meterName(option) === (chosen ?? inherited)) ?? BAR_CONTEXT_METERS[2];
+  const meter = BAR_CONTEXT_METERS.find((option) => meterName(option) === (chosen ?? inherited));
   const scope = from.number === to.number ? `Bar ${from.number}` : `Bars ${from.number}–${to.number}`;
 
   useLayoutEffect(() => {
@@ -88,7 +87,7 @@ export function InsertBarsDialog({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (!valid || composing.current || !dialog.current?.open) return;
+          if (!valid || !meter || composing.current || !dialog.current?.open) return;
           dialog.current.close();
           onApply(placement, { count, meter });
         }}
@@ -125,7 +124,10 @@ export function InsertBarsDialog({
         </p>
         <label>
           Time signature
-          <select value={meterName(meter)} onChange={(event) => setChosen(event.currentTarget.value)}>
+          <select value={meter ? meterName(meter) : ""} onChange={(event) => setChosen(event.currentTarget.value)}>
+            <option value="" disabled>
+              {neighbor ? "Choose a supported time signature" : "Choose the time signature for the off-page edge"}
+            </option>
             {BAR_CONTEXT_METERS.map((option) => (
               <option key={meterName(option)}>{meterName(option)}</option>
             ))}
@@ -135,7 +137,7 @@ export function InsertBarsDialog({
           <button type="button" onClick={cancel}>
             Cancel
           </button>
-          <button type="submit" disabled={!valid}>
+          <button type="submit" disabled={!valid || !meter}>
             Apply
           </button>
         </div>

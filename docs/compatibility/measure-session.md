@@ -6,7 +6,7 @@ For an existing bar, use [Time signature, Key signature or Clef](bar-context.md)
 
 ## Insert several blank bars
 
-Select the bar that should precede the new music. Choose **Bar** → **Insert bars…**, set placement to After, enter 2 and choose 9/8. Apply once. Both new measures are empty on every track. The original next bar keeps its music and shifts by two positions. At 120 quarter notes per minute, this moves the next attack by 4.5 seconds. Undo and Redo move the whole group.
+Select the bar that should precede the new music. Choose **Bar** → **Insert bars…**, set placement to After, enter 2 and choose 9/8. Apply once. The chooser starts with the adjacent selected bar's time signature when the editor has that bar in view and supports its meter in the chooser. Choose a time signature explicitly if that edge is outside the displayed page or its meter is unavailable. Both new measures are empty on every track. The original next bar keeps its music and shifts by two positions. At 120 quarter notes per minute, this moves the next attack by 4.5 seconds. Undo and Redo move the whole group.
 
 The chooser supports 1–64 full measures in 2/4, 3/4, 4/4, 6/8, 9/8 or 12/8. Before uses the beginning of a selected range. After uses its end. Check the displayed meter before applying. Cancel leaves the score as it was when the chooser opened. The original one-bar actions still inherit the adjacent meter. A tie or [written transition](fretted-transitions.md) across the insertion point protects that boundary on all tracks.
 

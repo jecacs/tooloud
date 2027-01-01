@@ -110,7 +110,7 @@
 }
 
 .song-information-dialog :is(button, input, select):focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--control-focus, var(--focus));
   outline-offset: -2px;
 }
 

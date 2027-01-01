@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import type { Page } from "../src/session/protocol.ts";
-import { Desk, type Point } from "./chrome.ts";
+import type { Intent, Page, PageRequest, Submitted } from "../src/session/protocol.ts";
+import { Desk, type Window as EditorWindow, type Point } from "./chrome.ts";
 import { moveMeters } from "./probe.ts";
 
 let desk: Desk;
@@ -424,7 +424,7 @@ test.concurrent("startup shows an unknown Open result and retries its original r
       const request = route.request().postDataJSON();
       if (request?.call === "open") {
         requests.push(request);
-        if (requests.length === 1) return route.abort();
+        if (requests.length === 1) return window.abortExpectedRequest(route);
       }
       await route.continue();
     });
@@ -522,6 +522,384 @@ test.concurrent("a finding comes in sight as a whole, also after one with the sa
   expect(window.complaints).toEqual([]);
 });
 
+test.each(["keyboard", "Previous bar", "Next bar", "Bar field", "track map"] as const)(
+  "settles score tools after %s without scrolling",
+  async (route) => {
+    const window = await desk.open({ width: 1440, height: 900 });
+    const { page, shortcuts } = window;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const sheet = page.getByRole("application", { name: "Score", exact: true });
+    try {
+      for (const bar of [1, 2]) {
+        await window.goTo(bar);
+        await window.change("7");
+        await window.press("ArrowRight");
+        await window.change("5");
+        await window.press("Home");
+      }
+      const target = route === "Next bar" ? 2 : 1;
+      if (target === 2) await window.goTo(1);
+      const scrolls = await sheet.evaluateHandle((element) => {
+        const events: number[] = [];
+        element.addEventListener("scroll", () => events.push(element.scrollTop));
+        return events;
+      });
+      if (route === "keyboard") await window.press(shortcuts.nextBar.replace("Right", "Left"));
+      else if (route === "Bar field") await window.goTo(1);
+      else await button(route === "track map" ? "Go to bar 1" : route).click();
+      await window.settle();
+      expect(await window.text()).toMatch(new RegExp(`^Bar ${target}, beat 1, string 1: .*fret 7`, "u"));
+      await button("Edit").click();
+      const cut = page.getByRole("menuitem", { name: "Cut", exact: true });
+      const copy = page.getByRole("menuitem", { name: "Copy", exact: true });
+      expect.soft(await cut.getAttribute("aria-disabled")).toBeNull();
+      expect.soft(await copy.getAttribute("aria-disabled")).toBeNull();
+      await window.press("Escape");
+      for (const name of [
+        "Bend",
+        "Shift slide",
+        "Ghost note",
+        "Natural harmonic",
+        "Artificial harmonic",
+        "Tremolo picking, sixteenths",
+      ]) {
+        expect.soft(await button(name).isEnabled(), name).toBe(true);
+      }
+      expect(await scrolls.jsonValue()).toEqual([]);
+      await scrolls.dispose();
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+test("settles score tools after a checked track change", async () => {
+  const window = await desk.open({ width: 1440, height: 900 });
+  const { page } = window;
+  try {
+    await window.choose("guitarDuo");
+    const track = (number: number) =>
+      page.locator(".overview-map").getByRole("button", {
+        name: `Select track ${number}`,
+        exact: true,
+      });
+    const checked = async (number: number) => {
+      const response = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/session" && response.request().postDataJSON()?.call === "read",
+      );
+      await track(number).click();
+      const { ok: projection } = (await (await response).json()) as { ok?: Page };
+      if (!projection) throw new Error("Missing checked track projection.");
+      expect(projection.staff).toBe(projection.score.parts[number - 1]?.staves[0]?.staff);
+      await window.settle();
+    };
+    await checked(2);
+    await window.change("7");
+    await checked(1);
+    await checked(2);
+    expect(await window.text()).toMatch(/fret 7/u);
+    expect(await page.getByRole("button", { name: "Natural harmonic", exact: true }).isEnabled()).toBe(true);
+    expect(await page.getByRole("button", { name: "Ghost note", exact: true }).isEnabled()).toBe(true);
+  } finally {
+    await page.close();
+  }
+});
+
+test("the Edit menu can paste the copied beat after a Bar jump to an empty destination", async () => {
+  const window = await desk.open({ width: 1440, height: 900 });
+  const { page } = window;
+  const edit = page.getByRole("button", { name: "Edit", exact: true });
+  const entry = (name: string) => page.getByRole("menuitem", { name, exact: true });
+  const submits: string[] = [];
+  try {
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname !== "/session") return;
+      const body = request.postDataJSON();
+      if (body?.call === "submit") submits.push(body.intent.action.passage?.command ?? body.intent.action.do);
+    });
+    await window.change("3");
+    await window.goTo(3);
+    await edit.click();
+    expect(await entry("Paste").getAttribute("aria-disabled")).toBe("true");
+    await window.press("Escape");
+    await window.goTo(1);
+    await edit.click();
+    await entry("Copy").click();
+    await window.settle();
+    await window.goTo(3);
+    expect(await window.text()).toBe("Bar 3, beat 1, string 1: empty");
+    expect(await page.getByRole("button", { name: "Bend", exact: true }).isDisabled()).toBe(true);
+    await edit.click();
+    expect(await entry("Paste").getAttribute("aria-disabled")).toBeNull();
+    await entry("Paste").click();
+    await window.settle();
+    expect(await window.text()).toMatch(/^Bar 3, beat 1, string 1: .*fret 3/u);
+    expect(submits).toEqual(["edit", "copy", "paste"]);
+  } finally {
+    await page.close();
+  }
+});
+
+async function expectNavigationTools(window: EditorWindow, enabled: boolean) {
+  const { page } = window;
+  for (const name of ["Bend", "Ghost note"]) {
+    expect(await page.getByRole("button", { name, exact: true }).isEnabled(), name).toBe(enabled);
+  }
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const menu = page.getByRole("menu", { name: "Edit", exact: true });
+  if (!enabled) {
+    // A held navigation closes the drawing gate for the entire menu.
+    expect(await menu.count()).toBe(0);
+    return;
+  }
+  for (const name of ["Cut", "Copy"]) {
+    expect(await menu.getByRole("menuitem", { name, exact: true }).getAttribute("aria-disabled"), name).toBeNull();
+  }
+  await page.keyboard.press("Escape");
+}
+
+test.each(["accepted", "refused"] as const)(
+  "a %s checked Bar request cannot erase a newer draft or admit an edit while waiting",
+  async (result) => {
+    const window = await desk.open({ width: 1440, height: 900 });
+    const { page } = window;
+    const field = page.getByLabel("Bar", { exact: true });
+    const bend = page.getByRole("button", { name: "Bend", exact: true });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let edits = 0;
+    try {
+      await window.choose("longGuitar");
+      await window.change("3");
+      const original = await window.text();
+      await expectNavigationTools(window, true);
+      await page.route("**/session", async (route) => {
+        const call = route.request().postDataJSON()?.call;
+        if (call === "submit") edits += 1;
+        if (call !== "read") return route.continue();
+        await held;
+        if (result === "accepted") await route.continue();
+        else
+          await route.fulfill({ json: { error: { reason: "invalidPage", message: "The checked page was refused." } } });
+      });
+      const requested = page.waitForRequest(
+        (request) => new URL(request.url()).pathname === "/session" && request.postDataJSON()?.call === "read",
+      );
+      await field.fill("17");
+      await field.press("Enter");
+      await requested;
+      expect(await field.inputValue()).toBe("1");
+      expect(await window.hasFocus()).toBe(true);
+      await expectNavigationTools(window, false);
+      await field.fill("6");
+      await bend.evaluate((element: HTMLButtonElement) => element.click());
+      expect(await page.getByRole("dialog", { name: "Bend", exact: true }).count()).toBe(0);
+      release();
+      await window.settle();
+      expect(await window.text()).toMatch(result === "accepted" ? /^Bar 17,/u : /^Bar 1,/u);
+      expect(await field.inputValue()).toBe("6");
+      expect(await field.evaluate((element) => element === document.activeElement)).toBe(true);
+      await page.getByRole("application", { name: "Score", exact: true }).focus();
+      expect(await field.inputValue()).toBe(result === "accepted" ? "17" : "6");
+      if (result === "refused") {
+        expect(await window.message()).toBe("The checked page was refused.");
+        expect(await window.text()).toBe(original);
+        expect(await window.caretInSight()).toBe(true);
+        await expectNavigationTools(window, true);
+      }
+      expect(edits).toBe(0);
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+      await page.close();
+    }
+  },
+);
+
+test("a refused navigation keeps tools blocked until the last queued read settles", async () => {
+  const window = await desk.open({ width: 1440, height: 900 });
+  const { page } = window;
+  const field = page.getByLabel("Bar", { exact: true });
+  const active = page.getByRole("tablist", { name: "Open scores" }).getByRole("tab", { selected: true });
+  const ghost = page.getByRole("button", { name: "Ghost note", exact: true });
+  const refusal = "The first checked page was refused.";
+  let releaseFirst = () => {};
+  const first = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let releaseLast = () => {};
+  const last = new Promise<void>((resolve) => {
+    releaseLast = resolve;
+  });
+  const reads: { session: string; caret: PageRequest["caret"] }[] = [];
+  const submits: Intent[] = [];
+  try {
+    await window.choose("longGuitar");
+    await window.goTo(33);
+    const target = await window.change("7");
+    if (target.reply.result !== "done" || target.reply.change.kind !== "edited") {
+      throw new Error("Missing written target note.");
+    }
+    const note = target.reply.change.notes[0];
+    expect(note).toBeTruthy();
+    await window.goTo(1);
+    const source = await window.change("3");
+    const { session, revision } = source.page.score;
+    const original = await window.text();
+    expect(original).toMatch(/^Bar 1, beat 1, string 1: .*fret 3/u);
+    expect(await active.getAttribute("data-document")).toBe(session);
+    await expectNavigationTools(window, true);
+
+    await page.route("**/session", async (route) => {
+      const body = route.request().postDataJSON();
+      if (body?.call === "submit") submits.push(body.intent);
+      if (body?.call !== "read") return route.continue();
+      const { session, page: request } = body as { session: string; page: PageRequest };
+      reads.push({ session, caret: request.caret });
+      if (request.caret && "number" in request.caret && request.caret.number === 17) {
+        await first;
+        await route.fulfill({ json: { error: { reason: "invalidPage", message: refusal } } });
+      } else {
+        await last;
+        await route.continue();
+      }
+    });
+    const firstRead = { session, caret: { number: 17, onset: "first" } };
+    const lastRead = { session, caret: { number: 33, onset: "first" } };
+    await field.fill("17");
+    await field.press("Enter");
+    await expect.poll(() => reads).toEqual([firstRead]);
+    await expectNavigationTools(window, false);
+
+    // Submit a second Bar navigation through the mounted field. The editor serializes the reads.
+    await field.fill("33");
+    await field.press("Enter");
+    expect(await field.inputValue()).toBe("1");
+    expect(reads).toEqual([firstRead]);
+    releaseFirst();
+
+    await expect.poll(() => reads).toEqual([firstRead, lastRead]);
+    expect(await window.message()).toBe(refusal);
+    expect(await window.text()).toBe(original);
+    expect(await active.getAttribute("data-document")).toBe(session);
+    expect(await window.caretInSight()).toBe(true);
+    await expectNavigationTools(window, false);
+    expect(submits).toEqual([]);
+
+    releaseLast();
+    await window.settle();
+    expect(await window.text()).toMatch(/^Bar 33, beat 1, string 1: .*fret 7/u);
+    expect(await active.getAttribute("data-document")).toBe(session);
+    expect(await window.caretInSight()).toBe(true);
+    await expectNavigationTools(window, true);
+    expect(submits).toEqual([]);
+
+    const [edited] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/session" && response.request().postDataJSON()?.call === "submit",
+      ),
+      ghost.click(),
+    ]);
+    const result = (await edited.json()) as { ok?: Submitted };
+    expect(result.ok?.reply.result).toBe("done");
+    await window.settle();
+    expect(submits).toEqual([
+      expect.objectContaining({
+        session,
+        expected: revision,
+        action: { do: "edit", edits: [{ do: "setArticulation", articulation: "ghost", note, enabled: true }] },
+      }),
+    ]);
+    expect(await ghost.getAttribute("aria-pressed")).toBe("true");
+    expect(await window.text()).toMatch(/^Bar 33, beat 1, string 1: .*fret 7/u);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    releaseFirst();
+    releaseLast();
+    await page.unrouteAll({ behavior: "wait" });
+    await page.close();
+  }
+});
+
+test("an abandoned Bar draft resets only when independent navigation changes the caret bar", async () => {
+  const window = await desk.open();
+  const { page } = window;
+  try {
+    const field = page.getByLabel("Bar", { exact: true });
+    const sheet = page.getByRole("application", { name: "Score", exact: true });
+    await field.fill("6");
+    await sheet.focus();
+    await window.press("ArrowRight");
+    expect(await window.text()).toMatch(/^Bar 1, beat 2,/u);
+    expect(await field.inputValue()).toBe("6");
+    await page.getByRole("button", { name: "Next bar", exact: true }).click();
+    await window.settle();
+    expect(await window.text()).toMatch(/^Bar 2, beat 1,/u);
+    expect(await field.inputValue()).toBe("2");
+    expect(await window.hasFocus()).toBe(true);
+  } finally {
+    await page.close();
+  }
+});
+
+test("a finished beat drag does not consume the next pointer page button", async () => {
+  const window = await desk.open({ width: 1440, height: 900 });
+  const { page } = window;
+  try {
+    await window.choose("guitarDuo");
+    const sheet = page.getByRole("application", { name: "Score", exact: true });
+    for (const [label, bar] of [
+      ["Later bars", 17],
+      ["Earlier bars", 4],
+    ] as const) {
+      if (bar === 4) await window.change("3");
+      const button = page.getByRole("button", { name: label, exact: true });
+      await sheet.evaluate((element) => element.scrollTo(0, 0));
+      const [fret] = await window.frets();
+      if (!fret) throw new Error("Missing drag source fret.");
+      await page.mouse.move(fret.x, fret.y);
+      await page.mouse.down();
+      await page.mouse.move(fret.x + 20, fret.y);
+      await page.mouse.move(100, 10, { steps: 8 });
+      expect(await sheet.evaluate((element) => element.contains(document.elementFromPoint(100, 10)))).toBe(false);
+      await page.mouse.up();
+      await window.settle();
+      await button.scrollIntoViewIfNeeded();
+      const box = await button.boundingBox();
+      if (!box) throw new Error("Missing page button.");
+      const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      expect(await button.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), at)).toBe(
+        true,
+      );
+      await page.mouse.click(at.x, at.y);
+      await window.settle();
+      expect(await window.text()).toMatch(new RegExp(`^Bar ${bar},`, "u"));
+      expect(await window.hasFocus()).toBe(true);
+    }
+
+    await window.change("0");
+    const [fret] = await window.frets();
+    if (!fret) throw new Error("Missing fingering drag source.");
+    await page.mouse.move(fret.x, fret.y);
+    await page.mouse.down();
+    await page.mouse.move(fret.x + 20, fret.y);
+    await sheet.dispatchEvent("pointercancel", { pointerId: 1, pointerType: "mouse", isPrimary: true });
+    await page.mouse.move(100, 10, { steps: 8 });
+    await page.mouse.up();
+    await window.press(window.shortcuts.staff, "d");
+    await page.getByRole("option", { name: "String 3, fret 7", exact: true }).click();
+    await window.settle();
+    expect(await window.text()).toMatch(/^Bar 4, beat 1, at D5: D5, .*string 3 fret 7/u);
+    expect(await window.hasFocus()).toBe(true);
+  } finally {
+    await page.close();
+  }
+});
+
 test.concurrent("the tools and the bar field do what they say", async () => {
   const window = await desk.open();
   const use = async (name: string) => {
@@ -537,15 +915,23 @@ test.concurrent("the tools and the bar field do what they say", async () => {
   expect(await window.size()).toBe("80 %");
   await window.press(window.shortcuts.resetZoom);
   expect(await window.size()).toBe("100 %");
+  const input = window.page.getByLabel("Bar", { exact: true });
   for (const [typed, bar] of [
     ["6", 6],
-    ["", 6],
-    ["  ", 6],
     ["99", 8],
+    ["99", 8],
+    ["8", 8],
+    ["", 8],
+    ["  ", 8],
+    ["x", 8],
+    ["2.5", 8],
+    ["0", 1],
+    ["3", 3],
   ] as const) {
     await window.goTo(typed);
     expect(await window.text(), `"${typed}"`).toMatch(new RegExp(`^Bar ${bar},`));
     expect(await window.hasFocus()).toBe(true);
+    expect(await input.inputValue(), `"${typed}"`).toBe(String(bar));
   }
 });
 
@@ -879,6 +1265,23 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
   await window.press("Escape");
   expect(await library.getAttribute("aria-expanded")).toBe("false");
   expect(await library.evaluate((element) => element === document.activeElement)).toBe(true);
+  for (const byKeyboard of [true, false]) {
+    await library.click();
+    const hide = button("Hide project library");
+    if (byKeyboard) await hide.press("Enter");
+    else await hide.click();
+    expect(await library.getAttribute("aria-expanded")).toBe("false");
+    expect(await library.evaluate((element) => element === document.activeElement)).toBe(true);
+  }
+  await library.click();
+  await library.evaluate((element: HTMLButtonElement) => {
+    element.disabled = true;
+  });
+  await button("Hide project library").press("Enter");
+  expect(await window.hasFocus()).toBe(true);
+  await library.evaluate((element: HTMLButtonElement) => {
+    element.disabled = false;
+  });
   expect(await window.text()).toContain("string 1 fret 0");
   await sheet.focus();
   await window.press("r");

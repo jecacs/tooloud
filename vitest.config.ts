@@ -11,7 +11,16 @@ export default defineConfig({
     projects: [
       { test: { name: "unit", include: tests("test.ts"), globalSetup } },
       // These drive an installed Google Chrome.
-      { test: { name: "chrome", include: tests("chrome.ts"), globalSetup, testTimeout: 60_000, hookTimeout: 60_000 } },
+      {
+        test: {
+          name: "chrome",
+          include: tests("chrome.ts"),
+          globalSetup,
+          setupFiles: ["apps/desktop/test/chrome-setup.ts"],
+          testTimeout: 60_000,
+          hookTimeout: 60_000,
+        },
+      },
     ],
   },
 });

@@ -172,7 +172,7 @@ function examplePage(
     lastOperation: last,
     canUndo: undo,
     canRedo: redo,
-    clipboard: options.clipboard ?? null,
+    ...(options.clipboard ? { clipboard: options.clipboard } : {}),
   };
 }
 
@@ -486,12 +486,16 @@ test.each([false, true])("a retired managed owner fences the old score (dirty=%s
   const editor = new Editor({ open, read, submit, project });
   await editor.open("guitar");
   await select(editor, 2, 3);
+  const { page: before } = now(editor);
   await editor.bars("paste");
   expect(now(editor)).toMatchObject({ range: null, page: { clipboard: null } });
+  const { page } = now(editor);
+  expect(page.score).toBe(before.score);
+  expect(page).toMatchObject({ canUndo: before.canUndo, canRedo: before.canRedo, lastOperation: before.lastOperation });
   await editor.bars("copy");
   await editor.saveProject();
   expect(submit).toHaveBeenCalledTimes(1);
-  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).not.toHaveBeenCalled();
   expect(project).not.toHaveBeenCalled();
   if (dirty) {
     await expect(editor.open("piano")).rejects.toThrow("Save or Close");
@@ -661,28 +665,67 @@ test.each(["projectUncertain", "closedSession", "sessionUnavailable"] as const)(
   "a confirmed insertion exposes %s from its placement read",
   async (reason) => {
     let accepted: Intent | undefined;
+    let focusReads = 0;
+    const target = { number: 2, onset: "first" } as const;
+    const unavailable = "Use Window Recovery to close the detached score, or check again when it is available.";
     const submit = vi.fn(async (intent: Intent): Promise<Submitted> => {
       accepted = intent;
       return undefined as unknown as Submitted;
     });
     const read = vi.fn(async (_session: string, request: PageRequest) => {
       if (!accepted) throw new Error("The insertion was never submitted.");
-      if (request.caret && "number" in request.caret && request.caret.number === 2) {
-        throw new CallError(reason, "The confirmed project's storage is unavailable.");
+      if (request.caret && "number" in request.caret && request.caret.number === target.number && ++focusReads === 1) {
+        throw new CallError(reason, unavailable);
       }
       return {
         ...examplePage(request, { revision: "1", last: accepted.operation, count: 34, undo: true }),
         project: { id: "1", dirty: true },
       };
     });
-    const editor = new Editor({ open: async (_score, request) => examplePage(request), read, submit });
+    const project = vi.fn(async (call: ProjectCall): Promise<ProjectResult> => {
+      expect(call.action).toBe("leaveUncertain");
+      return { kind: "opened", id: null, page: examplePage(initialRequest, { session: "recovery-scratch" }) };
+    });
+    const editor = new Editor({
+      open: async (_score, request) => ({ ...examplePage(request), project: { id: "1", dirty: false } }),
+      read,
+      submit,
+      project,
+    });
     await editor.open("guitar");
+    const before = currentStop(now(editor));
     await editor.bars("insertAfter", { options: { count: 2, meter: { beats: 9, unit: 8 } }, placed: () => true });
-    expect(now(editor).page.score).toMatchObject({ revision: "1", measureCount: 34 });
+    expect(now(editor).page).toMatchObject({
+      score: { revision: "1", measureCount: 34 },
+      project: { id: "1", dirty: true },
+      lastOperation: accepted?.operation,
+    });
+    expect(currentStop(now(editor))).toEqual(before);
     if (reason === "projectUncertain") {
-      expect(editor.project()).toMatchObject({ status: "uncertain" });
-    } else {
+      expect(editor.project()).toMatchObject({ status: "uncertain", error: unavailable });
+      await editor.leaveUncertainProject();
+      expect(project).toHaveBeenCalledOnce();
+      expect(now(editor).page.score.session).toBe("recovery-scratch");
+    } else if (reason === "closedSession") {
       expect(now(editor).barNotice).toMatch(/Restart Too Loud to check project recovery/);
+      await editor.perform({ do: "confirm" });
+      expect(focusReads).toBe(1);
+      expect(project).not.toHaveBeenCalled();
+    } else {
+      expect(now(editor).barNotice).toContain(unavailable);
+      expect(now(editor).barNotice).toContain(locateInserted);
+      expect(editor.project().status).not.toBe("uncertain");
+      await editor.perform({ do: "confirm" });
+      expect(focusReads).toBe(2);
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(read).toHaveBeenLastCalledWith("score-one", expect.objectContaining({ caret: target }));
+      expect(currentStop(now(editor))).toMatchObject({ number: target.number, onset: "0" });
+      expect(now(editor).page).toMatchObject({
+        score: { revision: "1", measureCount: 34 },
+        project: { id: "1", dirty: true },
+        lastOperation: accepted?.operation,
+      });
+      expect(project).not.toHaveBeenCalled();
     }
     expect(submit).toHaveBeenCalledOnce();
   },
@@ -1140,8 +1183,9 @@ test("Save keeps both stacks and the session clipboard, and reopening uses a fre
   await editor.openProject("1");
   expect(now(editor)).toMatchObject({
     range: null,
-    page: { score: { session: "reopened", revision: "0" }, clipboard: null, canUndo: false, canRedo: false },
+    page: { score: { session: "reopened", revision: "0" }, canUndo: false, canRedo: false },
   });
+  expect(now(editor).page).not.toHaveProperty("clipboard");
   expect(music(editor, 2)).toEqual([note(2, 5, "1", "-fresh")]);
   await editor.selectBars(at(old.score, 2), at(old.score, 2), old.score);
   expect(now(editor).range).toBeNull();

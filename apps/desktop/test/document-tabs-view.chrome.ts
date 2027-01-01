@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { type Browser, chromium } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import { isBrowserComplaint, registerPageComplaints } from "./chrome-complaints.ts";
 
 const fixture = `
 import { createElement, useState } from "react";
@@ -69,6 +70,14 @@ beforeAll(async () => {
         name: "test-document-tabs",
         resolveId: (id) => (id === entry ? `\0${entry}` : undefined),
         load: (id) => (id === `\0${entry}` ? fixture : undefined),
+        configureServer(vite) {
+          vite.middlewares.use("/test-tabs", (_request, response) => {
+            response.setHeader("Content-Type", "text/html");
+            response.end(
+              `<!doctype html><meta charset="utf-8"><link rel="icon" href="/src-tauri/icons/icon.svg"><div id="root"></div><script type="module" src="/@id/${entry}"></script>`,
+            );
+          });
+        },
       },
     ],
   });
@@ -85,13 +94,20 @@ afterAll(async () => {
 async function open(count: number, width: number) {
   const page = await browser.newPage({ viewport: { width, height: 480 } });
   const url = new URL(`/test-tabs?count=${count}`, server.resolvedUrls?.local[0]);
-  await page.route(url.href, (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: `<!doctype html><meta charset="utf-8"><div id="root"></div><script type="module" src="/@id/${entry}"></script>`,
-    }),
-  );
-  page.on("pageerror", (error) => console.error(error));
+  const complaints: string[] = [];
+  const sources: string[] = [];
+  registerPageComplaints(page, complaints, undefined, sources);
+  page.on("pageerror", (error) => {
+    complaints.push(String(error));
+    sources.push(error.stack ?? page.url());
+  });
+  page.on("console", (message) => {
+    if (isBrowserComplaint(message)) {
+      complaints.push(message.text());
+      const { url, lineNumber, columnNumber } = message.location();
+      sources.push(url ? `${url}:${lineNumber}:${columnNumber}` : page.url());
+    }
+  });
   await page.goto(url.href);
   await page.getByRole("tablist", { name: "Open scores" }).waitFor();
   return page;

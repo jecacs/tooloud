@@ -89,7 +89,7 @@ function cells(page: Page, number: number, track = 0) {
 const notes = (page: Page, number: number) =>
   cells(page, number).flatMap((cell) => (cell.kind === "notes" ? cell.notes : []));
 
-async function useMenu(window: Window, title: "Edit" | "Bar", label: string) {
+async function chooseMenu(window: Window, title: "Edit" | "Bar", label: string) {
   await pick(window, title).click();
   await menu(window, label).click();
 }
@@ -146,7 +146,7 @@ test("copy snapshots a chord and rest, the pasted note edits independently and s
   expect(caret).toMatch(/^Bar 2, beat 2,/);
   await select(window, 1, 2);
   expect(await range(window)).toEqual([1, 2]);
-  const copied = await bars(window, "copy", () => useMenu(window, "Edit", "Copy"));
+  const copied = await bars(window, "copy", () => chooseMenu(window, "Edit", "Copy"));
   expect(copied.reply).toMatchObject({
     result: "done",
     revision: copied.request.expected,
@@ -394,11 +394,11 @@ test("an imported score supports the same insert, copy and paste-before flow", a
   await chooser.setFiles({ name: "cut-time.musicxml", mimeType: "application/xml", buffer: Buffer.from(cutTime) });
   await pick(window, "Open imported score").click();
   await window.settle();
-  await useMenu(window, "Bar", "Insert bars…");
+  await chooseMenu(window, "Bar", "Insert bars…");
   const dialog = page.getByRole("dialog", { name: "Insert bars", exact: true });
-  expect(await dialog.getByRole("combobox", { name: "Time signature" }).inputValue()).toBe("4/4");
+  expect(await dialog.getByRole("combobox", { name: "Time signature" }).inputValue()).toBe("");
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  const inserted = await bars(window, "insertAfter", () => useMenu(window, "Bar", "Insert bar after"));
+  const inserted = await bars(window, "insertAfter", () => chooseMenu(window, "Bar", "Insert bar after"));
   expect(inserted.page.score.measureCount).toBe(2);
   expect(inserted.page.score.measures.map(({ meter }) => meter)).toEqual([
     { beats: 2, unit: 2 },
@@ -501,6 +501,96 @@ test("the compact chooser keeps its opening range and restores focus on Escape o
   expect(window.complaints).toEqual([]);
 });
 
+test.each([
+  { start: 24, end: 1, missing: "insertAfter", loaded: "insertBefore", edge: 24, expected: "3/4", choose: "6/8" },
+  { start: 1, end: 24, missing: "insertBefore", loaded: "insertAfter", edge: 1, expected: "6/8", choose: "3/4" },
+] as const)(
+  "requires a deliberate meter when $missing is outside the projection",
+  async ({ start, end, missing, loaded, edge, expected, choose }) => {
+    const window = await open();
+    const { page, shortcuts } = window;
+    const dialog = page.getByRole("dialog", { name: "Insert bars", exact: true });
+    const count = dialog.getByRole("textbox", { name: "Number of bars" });
+    const placement = dialog.getByRole("combobox", { name: "Placement" });
+    const meter = dialog.getByRole("combobox", { name: "Time signature" });
+    const apply = dialog.getByRole("button", { name: "Apply", exact: true });
+    const openInsert = () => chooseMenu(window, "Bar", "Insert bars…");
+    try {
+      await window.choose("guitarDuo");
+      await openInsert();
+      await placement.selectOption("insertBefore");
+      await count.fill("22");
+      await meter.selectOption("3/4");
+      const seed = await bars(window, "insertBefore", () => apply.click());
+      expect(seed.page.score.measureCount).toBe(42);
+      await window.goTo(23);
+      await openInsert();
+      await placement.selectOption("insertBefore");
+      await count.fill("2");
+      await meter.selectOption("6/8");
+      const compound = await bars(window, "insertBefore", () => apply.click());
+      expect(compound.page.score.measureCount).toBe(44);
+      await window.goTo(start);
+      await window.press(...(end === 1 ? [shortcuts.extendToStart] : Array(23).fill(shortcuts.extendBars)));
+      expect(await status(window).innerText()).toContain("Selected bars 1–24");
+      expect(await map(window, edge).count()).toBe(0);
+      const submissions: unknown[] = [];
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname !== "/session") return;
+        const data = request.postDataJSON();
+        if (data?.call === "submit") submissions.push(data);
+      });
+      await openInsert();
+      await placement.selectOption(loaded);
+      expect(await meter.inputValue()).toBe(expected);
+      await placement.selectOption(missing);
+      expect.soft(await meter.inputValue()).toBe("");
+      expect(await apply.isDisabled()).toBe(true);
+      await count.press("Enter");
+      expect(await dialog.isVisible()).toBe(true);
+      expect(submissions).toEqual([]);
+
+      await count.fill("2");
+      await meter.selectOption(choose);
+      await placement.selectOption(loaded);
+      expect(await meter.inputValue()).toBe(choose);
+      await placement.selectOption(missing);
+      const inserted = await bars(window, missing, () => apply.click());
+      const [beats, unit] = choose.split("/").map(Number);
+      expect(inserted.request.action.insert).toEqual({ count: 2, meter: { beats, unit } });
+      expect(inserted.page.score.measureCount).toBe(46);
+      const firstNew = missing === "insertAfter" ? 25 : 1;
+      const neighborNumber = missing === "insertAfter" ? 24 : 3;
+      const outside = [firstNew, firstNew + 1, neighborNumber].find(
+        (number) => !inserted.page.score.measures.some((measure) => measure.number === number),
+      );
+      const projection =
+        outside === undefined
+          ? inserted.page
+          : await ok<Page>((await Promise.all([waitCall(window, "read"), window.goTo(outside)]))[0]);
+      for (const number of [firstNew, firstNew + 1]) {
+        expect(projection.score.measures.find((measure) => measure.number === number)?.meter).toEqual({ beats, unit });
+        expect(projection.score.parts).toHaveLength(2);
+        expect(cells(projection, number, 0)).toEqual([]);
+        expect(cells(projection, number, 1)).toEqual([]);
+      }
+      const neighbor =
+        missing === "insertAfter"
+          ? compound.page.score.measures.find(({ number }) => number === 24)
+          : seed.page.score.measures.find(({ number }) => number === 1);
+      expect(neighbor?.measure).toBeTruthy();
+      expect(projection.score.measures.find(({ number }) => number === neighborNumber)?.measure).toBe(
+        neighbor?.measure,
+      );
+      const undone = await window.change(shortcuts.undo);
+      expect(undone.page.score.measureCount).toBe(44);
+      expect(submissions).toHaveLength(2);
+    } finally {
+      await page.close();
+    }
+  },
+);
+
 test("Apply reports a retired insertion drawing after resize without submitting", async () => {
   const window = await open();
   const { page } = window;
@@ -513,7 +603,7 @@ test("Apply reports a retired insertion drawing after resize without submitting"
   });
   const caret = await window.text();
   const width = await window.drawingWidth();
-  await useMenu(window, "Bar", "Insert bars…");
+  await chooseMenu(window, "Bar", "Insert bars…");
   await page.setViewportSize({ width: 720, height: 480 });
   await expect.poll(() => window.drawingWidth()).not.toBe(width);
   await window.settle();
@@ -537,7 +627,7 @@ test("after a lost insert reply, Enter checks the same two-track edit once and U
   await score.focus();
   const original = (await window.change("3", "Enter")).page;
   await window.goTo(1);
-  await useMenu(window, "Bar", "Insert bars…");
+  await chooseMenu(window, "Bar", "Insert bars…");
   const dialog = page.getByRole("dialog", { name: "Insert bars", exact: true });
   const count = dialog.getByRole("textbox", { name: "Number of bars" });
   await count.fill("2");
@@ -602,7 +692,7 @@ test("after a lost insert reply, Enter checks the same two-track edit once and U
 test("Escape drops the pending insertion placement and the next note survives its late page", async () => {
   const window = await open();
   const { page } = window;
-  await useMenu(window, "Bar", "Insert bars…");
+  await chooseMenu(window, "Bar", "Insert bars…");
   const dialog = page.getByRole("dialog", { name: "Insert bars", exact: true });
   let release = () => {};
   const held = new Promise<void>((resolve) => {

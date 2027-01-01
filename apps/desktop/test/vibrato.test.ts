@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { currentCell, Editor, selectedNote, techniqueEdit, tieGesture, vibratoGesture } from "../src/editor/editor.ts";
 import { CallError } from "../src/session/port.ts";
@@ -408,9 +409,12 @@ test.each(["done", "refused", "lost"] as const)(
       if (outcome === "lost") {
         if (!committed) throw new Error("Missing committed vibrato acknowledgement.");
         late.resolve(committed);
-        await Promise.resolve();
+        const replies = await Promise.all(submit.mock.results.map(({ value }) => value));
+        expect(replies).toEqual(Array(3).fill(committed));
+        await setImmediate();
         expect(state(origin)).toBe(reconciled);
         expect(desk.state().active).toBe(other);
+        expect(state(other.editor).page).toBe(otherPage);
       }
     } finally {
       finish.resolve();

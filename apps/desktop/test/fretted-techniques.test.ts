@@ -16,6 +16,7 @@ import {
 import type { PassageCommand } from "../src/editor/passage-target.ts";
 import { validTransitionProjection } from "../src/editor/transitions.ts";
 import { describe } from "../src/editor/words.ts";
+import { CallError } from "../src/session/port.ts";
 import {
   type Edit,
   type Intent,
@@ -857,6 +858,485 @@ test("real Save comparison carries only the changed note and rejects contradicto
   } finally {
     port.end();
     await port.exited;
+    await rm(library, { recursive: true, force: true });
+  }
+});
+
+test.each(["ghost", "naturalHarmonic", "tremoloEighth"] as const)(
+  "a definite storage refusal releases the %s action without a second write",
+  async (kind) => {
+    let fail = false;
+    const submit = vi.fn((intent: Intent, request: PageRequest) => {
+      if (fail)
+        return Promise.reject(new CallError("projectStorageFailed", "Injected failed read before publication."));
+      return rust.submit(intent, request);
+    });
+    const editor = new Editor({ ...rust, submit });
+    await editor.open("guitar");
+    await unison(editor);
+    const before = state(editor).page;
+    fail = true;
+    submit.mockClear();
+    await choose(editor, kind);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(state(editor).problem).toEqual({ kind: "refused", message: "Injected failed read before publication." });
+    expect(state(editor).page).toBe(before);
+    expect(editor.documentCloseBlock()).toBeNull();
+  },
+);
+
+test("a late Ghost custody error overrides an unchanged recovery page", async () => {
+  const submission = deferred<Submitted>();
+  const sending = deferred<void>();
+  const checking = deferred<void>();
+  const readResult = deferred<Page>();
+  let fault = false;
+  const library = await mkdtemp(join(tmpdir(), "too-loud-ghost-custody-"));
+  const writer = startManagedRust(library);
+  const desk = new DocumentDesk({
+    ...writer,
+    submit: (intent, request) => {
+      if (!fault) return writer.submit(intent, request);
+      sending.resolve();
+      return submission.promise;
+    },
+    read: (session, request) => {
+      if (!fault) return writer.read(session, request);
+      checking.resolve();
+      return readResult.promise;
+    },
+  });
+  try {
+    await desk.start();
+    const document = desk.state().active;
+    if (!document) throw new Error("Missing scratch tab.");
+    const { editor, id } = document;
+    await unison(editor);
+    await desk.save(id);
+    const original = state(editor).page;
+    expect(original.project).toMatchObject({ id: "1", dirty: false });
+    fault = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const editing = choose(editor, "ghost");
+    await sending.promise;
+    await vi.advanceTimersByTimeAsync(PROJECT_REPLY_MS);
+    await checking.promise;
+    submission.reject(new CallError("projectUncertain", "The library lost write custody."));
+    await vi.advanceTimersByTimeAsync(0);
+    readResult.resolve(original);
+    await editing;
+    await editor.idle();
+    expect(editor.project()).toMatchObject({ status: "uncertain", error: "The library lost write custody." });
+    expect(state(editor).page).toBe(original);
+    await desk.requestClose(id);
+    expect(desk.state().prompt).toMatchObject({ id, uncertain: true });
+  } finally {
+    vi.useRealTimers();
+    writer.end();
+    await writer.exited;
+    await rm(library, { recursive: true, force: true });
+  }
+});
+
+test("Ghost waits for an older delivery after a definite replay rejection", async () => {
+  const first = deferred<Submitted>();
+  const sent: [Intent, PageRequest][] = [];
+  let editing = false;
+  const editor = new Editor({
+    ...rust,
+    submit: async (intent, request) => {
+      if (!editing) return rust.submit(intent, request);
+      sent.push([intent, request]);
+      if (sent.length === 1) return first.promise;
+      throw new CallError("projectStorageFailed", "This replay was refused before storage.");
+    },
+  });
+  await editor.open("guitar");
+  await unison(editor);
+  const original = state(editor).page;
+  editing = true;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const applying = choose(editor, "ghost");
+    await vi.advanceTimersByTimeAsync(PROJECT_REPLY_MS);
+    await applying;
+    expect(editor.documentCloseBlock()).toMatch(/unknown/iu);
+    await editor.perform({ do: "confirm" });
+    expect(sent[1]).toEqual(sent[0]);
+    expect(editor.documentCloseBlock()).toMatch(/unknown/iu);
+    const originalCall = sent[0];
+    if (!originalCall) throw new Error("Missing Ghost request.");
+    first.resolve(await rust.submit(...originalCall));
+    await editor.perform({ do: "cancel" });
+    expect(selectedNote(state(editor))?.articulation).toBe("ghost");
+    expect(state(editor).page.score.revision).toBe(String(BigInt(original.score.revision) + 1n));
+    expect(editor.documentCloseBlock()).toBeNull();
+  } finally {
+    first.reject(new Error("Fixture delivery retired."));
+    vi.useRealTimers();
+  }
+});
+
+test.each([
+  ["undo", "original"],
+  ["undo", "retry"],
+  ["ghost", "original"],
+  ["ghost", "retry"],
+] as const)("late custody of the %s %s winner's duplicate reaches its inactive owner", async (kind, winner) => {
+  const library = await mkdtemp(join(tmpdir(), "too-loud-late-custody-"));
+  const writer = startManagedRust(library);
+  const responses = [deferred<Submitted>(), deferred<Submitted>()];
+  const retryStarted = deferred<void>();
+  const calls: [Intent, PageRequest][] = [];
+  let capturing = false;
+  const desk = new DocumentDesk({
+    ...writer,
+    submit: (intent, request) => {
+      if (!capturing) return writer.submit(intent, request);
+      calls.push([intent, request]);
+      if (calls.length === 2) retryStarted.resolve();
+      const response = responses[calls.length - 1];
+      if (!response) throw new Error("Unexpected new submission.");
+      return response.promise;
+    },
+  });
+  try {
+    await desk.start();
+    const owner = desk.state().active;
+    if (!owner) throw new Error("Missing original score.");
+    const { editor, id } = owner;
+    await enterFret(editor, 3);
+    await desk.save(id);
+    const original = state(editor).page;
+    expect(original.project).toMatchObject({ id: "1", dirty: false });
+    capturing = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const first = kind === "ghost" ? choose(editor, "ghost") : editor.perform({ do: "undo" });
+    await vi.advanceTimersByTimeAsync(PROJECT_REPLY_MS);
+    if (kind === "ghost") {
+      await first;
+      void editor.perform({ do: "confirm" });
+    }
+    await retryStarted.promise;
+    const call = calls[0];
+    if (!call) throw new Error("Missing original request.");
+    expect(calls[1]).toEqual(call);
+    const accepted = await writer.submit(...call);
+    const winning = winner === "original" ? 0 : 1;
+    responses[winning]?.resolve(accepted);
+    await vi.advanceTimersByTimeAsync(0);
+    if (kind === "ghost" && winning === 0) {
+      // The first wait expired. Its real commit can still be checked in Rust
+      // while the matching retry remains unsettled.
+      await vi.advanceTimersByTimeAsync(PROJECT_REPLY_MS);
+      await editor.idle();
+      await editor.perform({ do: "cancel" });
+    } else {
+      await editor.idle();
+    }
+    expect(state(editor).page.score.revision).toBe(String(BigInt(original.score.revision) + 1n));
+    expect(editor.project().status).toBe("ready");
+    expect(editor.documentCloseBlock()).toBeNull();
+    const visible = state(editor).page;
+    capturing = false;
+    await desk.open("piano");
+    const other = desk.state().active;
+    if (!other || other.id === id) throw new Error("Missing independent active score.");
+    const independent = state(other.editor).page;
+    const custody = new CallError("projectUncertain", "The accepted edit lost project write custody.");
+    responses[1 - winning]?.reject(custody);
+    await vi.advanceTimersByTimeAsync(0);
+    await editor.idle();
+    expect(editor.project()).toMatchObject({ status: "uncertain", error: custody.message });
+    expect(state(editor).page).toBe(visible);
+    expect(other.editor.project().status).toBe("ready");
+    expect(state(other.editor).page).toBe(independent);
+    expect(calls).toHaveLength(2);
+    await desk.requestClose(id);
+    expect(desk.state().prompt).toMatchObject({ id, uncertain: true });
+  } finally {
+    for (const response of responses) response.reject(new Error("Fixture delivery retired."));
+    vi.useRealTimers();
+    writer.end();
+    await writer.exited;
+    await rm(library, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  "replacement",
+  "replacement after closure",
+  "checked close",
+  "other question",
+  "unavailable",
+  "closedSession",
+  "closed delivery first",
+] as const)("a settled Undo keeps the unrelated %s case fenced from its remaining delivery", async (ending) => {
+  const library = await mkdtemp(join(tmpdir(), "too-loud-custody-boundary-"));
+  const writer = startManagedRust(library);
+  const original = deferred<Submitted>();
+  const retired = deferred<Submitted>();
+  let fault = false;
+  let undoCount = 0;
+  let unrelated = false;
+  const replace = ending === "replacement" || ending === "replacement after closure";
+  const twoHeld = ending === "closed delivery first" || ending === "replacement after closure";
+  const port = {
+    ...writer,
+    submit: (intent: Intent, request: PageRequest) => {
+      if (unrelated) return Promise.reject(new Error("The separate edit had no reply."));
+      if (fault && intent.action.do === "undo") {
+        undoCount += 1;
+        if (undoCount === 1) return original.promise;
+        if (undoCount === 2 && twoHeld) return retired.promise;
+      }
+      return writer.submit(intent, request);
+    },
+  };
+  const desk = replace ? undefined : new DocumentDesk(port);
+  try {
+    await desk?.start();
+    const document = desk?.state().active;
+    const editor = document?.editor ?? new Editor(port);
+    if (!document) await editor.open("guitar");
+    await enterFret(editor, 3);
+    await editor.saveDocument();
+    const owner = state(editor).page;
+    expect(owner.project).toMatchObject({ id: "1", dirty: false });
+    fault = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const undo = editor.perform({ do: "undo" });
+    const duplicates = twoHeld ? 2 : 1;
+    await vi.advanceTimersByTimeAsync(PROJECT_REPLY_MS * duplicates);
+    await undo;
+    expect(undoCount).toBe(duplicates + 1);
+    expect(state(editor).page.canRedo).toBe(true);
+    const oldSession = state(editor).page.score.session;
+
+    if (replace) {
+      await editor.saveDocument();
+      await editor.open("piano");
+      expect(state(editor).page.score.session).not.toBe(oldSession);
+    } else if (ending === "checked close") {
+      if (!desk || !document) throw new Error("Missing mounted editor.");
+      await desk.requestClose(document.id);
+      expect(desk.state().prompt).toMatchObject({ id: document.id, uncertain: false });
+      await desk.decideClose("discard");
+      expect(desk.state().items.map(({ id }) => id)).not.toContain(document.id);
+      const replacement = desk.state().active?.editor;
+      if (!replacement) throw new Error("Missing new scratch editor.");
+      await replacement.openProject("1");
+      const reopened = desk.state().active?.editor;
+      if (!reopened) throw new Error("Missing reopened project.");
+      expect(state(reopened).page.score.session).not.toBe(oldSession);
+    } else if (ending === "other question") {
+      unrelated = true;
+      await editor.perform({ do: "digit", digit: 8 });
+      expect(state(editor).problem?.kind).toBe("lost");
+    }
+
+    const visible = editor.state()?.page;
+    if (twoHeld) {
+      retired.reject(new CallError("closedSession", "An earlier reply confirmed that the session closed."));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    const question = editor.state()?.problem;
+    const reason =
+      ending === "unavailable" ? "sessionUnavailable" : ending === "closedSession" ? ending : "projectUncertain";
+    const error = new CallError(reason, "The original delivery reported custody loss.");
+    original.reject(error);
+    await vi.advanceTimersByTimeAsync(0);
+    if (ending === "other question") {
+      expect(editor.state()?.problem).toBe(question);
+      expect(editor.project().status).toBe("ready");
+      await editor.perform({ do: "cancel" });
+      await editor.idle();
+      expect(editor.project()).toMatchObject({ status: "uncertain", error: error.message });
+      // The unrelated Escape performed its guarded Read of the same score.
+      expect(editor.state()?.page).toStrictEqual(visible);
+    } else {
+      await editor.idle();
+      expect(editor.project().status).toBe("ready");
+      expect(editor.state()?.page).toBe(visible);
+    }
+    expect(
+      desk?.state().active?.editor === editor || desk?.state().active?.editor.project().status !== "uncertain",
+    ).toBe(true);
+  } finally {
+    original.reject(new Error("Fixture delivery retired."));
+    if (twoHeld) retired.reject(new Error("Fixture delivery retired."));
+    vi.useRealTimers();
+    writer.end();
+    await writer.exited;
+    await rm(library, { recursive: true, force: true });
+  }
+});
+
+test("late custody releases this submission's own lost-reply decision without a key", async () => {
+  const library = await mkdtemp(join(tmpdir(), "too-loud-custody-decision-"));
+  const writer = startManagedRust(library);
+  const original = deferred<Submitted>();
+  const entered = deferred<void>();
+  let sends = 0;
+  let fault = false;
+  const desk = new DocumentDesk({
+    ...writer,
+    submit: async (intent, request) => {
+      if (!fault) return writer.submit(intent, request);
+      if (++sends !== 1) throw new Error("Retry lost before reply.");
+      await writer.submit(intent, request);
+      entered.resolve();
+      return original.promise;
+    },
+  });
+  const cleanUp = { editor: undefined as Editor | undefined };
+  try {
+    await desk.start();
+    const document = desk.state().active;
+    if (!document) throw new Error("Missing mounted editor.");
+    const { editor, id } = document;
+    cleanUp.editor = editor;
+    await enterFret(editor, 3);
+    await desk.save(id);
+    fault = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    void editor.perform({ do: "undo" });
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(PROJECT_REPLY_MS);
+    expect(state(editor).problem?.kind).toBe("lost");
+    const error = new CallError("projectUncertain", "The held edit lost write custody.");
+    original.reject(error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(editor.project()).toMatchObject({ status: "uncertain", error: error.message });
+    expect(state(editor).problem).toBeNull();
+    await editor.idle();
+    await desk.requestClose(id);
+    expect(desk.state().prompt).toMatchObject({ id, uncertain: true });
+  } finally {
+    original.reject(new Error("Fixture delivery retired."));
+    if (cleanUp.editor?.state()?.problem?.kind === "lost") await cleanUp.editor.perform({ do: "cancel" });
+    vi.useRealTimers();
+    writer.end();
+    await writer.exited;
+    await rm(library, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ["undo", "closedSession", "immediate"],
+  ["undo", "projectUncertain", "immediate"],
+  ["undo", "closedSession", "late"],
+  ["undo", "projectUncertain", "late"],
+  ["ghost", "closedSession", "immediate"],
+  ["ghost", "projectUncertain", "immediate"],
+  ["ghost", "closedSession", "late"],
+  ["ghost", "projectUncertain", "late"],
+] as const)("%s retires its live invocation when %s arrives first (%s)", async (kind, firstError, route) => {
+  const library = await mkdtemp(join(tmpdir(), "too-loud-terminal-order-"));
+  const writer = startManagedRust(library);
+  const responses = [deferred<Submitted>(), deferred<Submitted>()];
+  const retryStarted = deferred<void>();
+  const calls: [Intent, PageRequest][] = [];
+  const closeCalls: string[] = [];
+  let capturing = false;
+  const desk = new DocumentDesk({
+    ...writer,
+    project: (request) => {
+      closeCalls.push(request.action);
+      return writer.project(request);
+    },
+    submit: (intent, request) => {
+      if (!capturing) return writer.submit(intent, request);
+      calls.push([intent, request]);
+      if (calls.length === 2) retryStarted.resolve();
+      const response = responses[calls.length - 1];
+      return response?.promise ?? Promise.reject(new Error("No answer to a further attempt."));
+    },
+  });
+  const cleanUp: { editor?: Editor } = {};
+  try {
+    await desk.start();
+    const document = desk.state().active;
+    if (!document) throw new Error("Missing mounted editor.");
+    const { editor, id } = document;
+    cleanUp.editor = editor;
+    await enterFret(editor, 3);
+    await desk.save(id);
+    const original = state(editor).page;
+    expect(original.project).toMatchObject({ id: "1", dirty: false });
+    capturing = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    let edit = kind === "ghost" ? choose(editor, "ghost") : editor.perform({ do: "undo" });
+    await vi.advanceTimersByTimeAsync(PROJECT_REPLY_MS);
+    if (kind === "ghost") {
+      await edit;
+      edit = editor.perform({ do: "confirm" });
+    }
+    await retryStarted.promise;
+    if (route === "late") {
+      await vi.advanceTimersByTimeAsync(PROJECT_REPLY_MS);
+      await edit;
+      expect(state(editor).problem?.message).toMatch(/unknown/i);
+    }
+    expect(editor.documentCloseBlock()).toBeTruthy();
+
+    const [submission, retry] = calls;
+    if (!submission || !retry) throw new Error("Missing held deliveries.");
+    expect(retry).toEqual(submission);
+    // Both attempts reach Rust. The second yields the exact receipt without another edit.
+    const committed = await writer.submit(...submission);
+    const replay = await writer.submit(...retry);
+    expect(replay.reply).toEqual(committed.reply);
+    expect(committed.page.score.revision).toBe(String(BigInt(original.score.revision) + 1n));
+    await expect(
+      writer.project({
+        action: "closeProject",
+        session: committed.page.score.session,
+        revision: committed.page.score.revision,
+        operation: operation(),
+        discard: true,
+      }),
+    ).resolves.toMatchObject({ kind: "closed", session: original.score.session });
+
+    const authority = {
+      closedSession: new CallError("closedSession", "The owning session has closed."),
+      projectUncertain: new CallError("projectUncertain", "The late delivery could not confirm custody."),
+    };
+    const secondError = firstError === "closedSession" ? "projectUncertain" : "closedSession";
+    if (route === "immediate") {
+      // The active (second) transport reports the first error. This also covers
+      // the technique catch when its raw failure disagrees with settled evidence.
+      responses[1]?.reject(authority[firstError]);
+      responses[0]?.reject(authority[secondError]);
+    } else {
+      responses[0]?.reject(authority[firstError]);
+      responses[1]?.reject(authority[secondError]);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    if (kind === "undo" && state(editor).problem?.kind === "lost") {
+      await editor.perform({ do: "confirm" });
+    }
+    await editor.idle();
+    expect(editor.project().status).toBe("ready");
+    expect(state(editor).barNotice).toEqual(expect.stringMatching(/no longer available/i));
+    expect(state(editor).page.score.revision).toBe(original.score.revision);
+    expect(editor.documentCloseBlock()).toBeNull();
+
+    const issued = route === "late" && kind === "undo" ? 3 : 2;
+    expect(calls).toHaveLength(issued);
+    await editor.perform({ do: "digit", digit: 8 });
+    expect(calls).toHaveLength(issued);
+    await desk.requestClose(id);
+    expect(desk.state().prompt?.uncertain).not.toBe(true);
+    expect(closeCalls).not.toContain("leaveUncertain");
+  } finally {
+    for (const response of responses) response.reject(new Error("Fixture delivery retired."));
+    const editor = cleanUp.editor;
+    if (editor?.state()?.problem?.kind === "lost") await editor.perform({ do: "cancel" });
+    vi.useRealTimers();
+    writer.end();
+    await writer.exited;
     await rm(library, { recursive: true, force: true });
   }
 });

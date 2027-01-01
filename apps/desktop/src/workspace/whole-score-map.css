@@ -183,7 +183,22 @@
   clip-path: inset(50%);
 }
 
+/* Reserve room for one complete detailed row as the whole-score heading gains lines. */
+.window[data-overview="true"]:not([data-multi-track]) {
+  --overview: calc(100px + var(--overview-wrap-space, 0px) + var(--overview-section-space, 0px));
+}
+
+.window[data-overview="true"]:has(.whole-score-map[data-active-section]) {
+  --overview-section-space: 18px;
+}
+
 @media (max-width: 1024px) {
+  .window[data-overview="true"]:has(
+    .overview-heading[data-whole-score] :is(.whole-score-pager, .overview-playing-label, .whole-score-retry)
+  ) {
+    --overview-wrap-space: 18px;
+  }
+
   .global-view
     .overview-heading[data-whole-score]:has(.whole-score-pager, .overview-playing-label, .whole-score-retry) {
     flex-wrap: wrap;
@@ -203,6 +218,10 @@
 }
 
 @media (max-width: 620px) {
+  .window[data-overview="true"]:has(.overview-heading[data-whole-score]) {
+    --overview-wrap-space: 18px;
+  }
+
   .global-view .overview-heading[data-whole-score] {
     flex-wrap: wrap;
     row-gap: 0;

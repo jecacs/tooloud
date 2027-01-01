@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { type ComponentProps, useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { App } from "../App.tsx";
 import { BarDurationCheck } from "../editor/BarDurationCheck.tsx";
 import { isMac } from "../editor/keys.ts";
@@ -8,7 +8,15 @@ import type { SessionPort } from "../session/protocol.ts";
 import type { DocumentDesk } from "./DocumentDesk.ts";
 import { observeOverlayScrollbars } from "./overlay-scrollbars.ts";
 
-export function DocumentWindow({ desk, port }: { readonly desk: DocumentDesk; readonly port: SessionPort }) {
+export function DocumentWindow({
+  desk,
+  port,
+  createRenderer,
+}: {
+  readonly desk: DocumentDesk;
+  readonly port: SessionPort;
+  readonly createRenderer?: ComponentProps<typeof App>["createRenderer"];
+}) {
   const view = useSyncExternalStore(desk.subscribe, desk.state);
   const editor = view.active?.editor ?? desk.emptyEditor;
   const { prompt, checkingClose, closing, error } = view;
@@ -109,7 +117,7 @@ export function DocumentWindow({ desk, port }: { readonly desk: DocumentDesk; re
 
   return (
     <>
-      <App editor={editor} documents={{ desk, view, restoreFocusAfter }} />
+      <App editor={editor} documents={{ desk, view, restoreFocusAfter }} {...(createRenderer && { createRenderer })} />
       {view.active && <BarDurationCheck editor={editor} port={port} />}
       {prompt && (
         <ProjectDialog

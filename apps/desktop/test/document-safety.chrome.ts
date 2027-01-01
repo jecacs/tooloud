@@ -108,23 +108,28 @@ test("dirty and pending input close safely, and cancelling a later close decisio
     const c = await addScore(window);
     expect(await ids(window)).toEqual([a, b, c]);
 
+    const score = page.getByRole("application", { name: "Score", exact: true });
+    const scoreOrigin = await score.elementHandle();
+    if (!scoreOrigin) throw new Error("Missing active score.");
+    await score.focus();
     const inactive = tab(window, a);
     await inactive.hover();
     const closeA = button(window, "Close Guitar").and(inactive.locator("..").getByRole("button"));
     await closeA.click();
     const dialog = closePrompt(window, "Guitar");
     await dialog.waitFor();
+    expect(
+      await dialog
+        .getByRole("button", { name: "Cancel", exact: true })
+        .evaluate((node) => node === document.activeElement),
+    ).toBe(true);
     expect(await current(window)).toBe(c);
     await window.press("Escape");
     await dialog.waitFor({ state: "hidden" });
     expect(await ids(window)).toEqual([a, b, c]);
     expect(await current(window)).toBe(c);
-    expect(
-      await page.evaluate(() => {
-        const focused = document.activeElement;
-        return !!focused?.closest(".sheet, .document-tab") || focused?.getAttribute("aria-label") === "Close Guitar";
-      }),
-    ).toBe(true);
+    expect(await scoreOrigin.evaluate((node) => node === document.activeElement)).toBe(true);
+    await scoreOrigin.dispose();
     expect(projects).toEqual([]);
 
     await page.getByRole("application", { name: "Score", exact: true }).focus();

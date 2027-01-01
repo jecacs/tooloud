@@ -396,6 +396,7 @@ interface Props {
   readonly onEditingBlocked: (blocked: boolean) => void;
   readonly onBarActionsBlocked: (blocked: boolean) => void;
   readonly navigationPending: () => boolean;
+  readonly navigationVersion: number;
   readonly performInScore: (gesture: Gesture, live: EditorState) => Promise<void>;
   readonly goToBar: (bar: number) => Promise<void>;
   readonly sectionBlocked: boolean;
@@ -461,6 +462,7 @@ export function Score({
   onEditingBlocked,
   onBarActionsBlocked,
   navigationPending,
+  navigationVersion,
   performInScore,
   goToBar,
   sectionBlocked,
@@ -1282,12 +1284,12 @@ export function Score({
     paused,
   ]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a viewport resize can change visibility without settling a new drawing
+  // biome-ignore lint/correctness/useExhaustiveDependencies: geometry and navigation can settle without changing the drawing
   useLayoutEffect(() => {
     syncWrittenTools();
     syncPassage();
     syncStructure();
-  }, [height, room, syncWrittenTools, syncPassage, syncStructure]);
+  }, [height, room, navigationVersion, syncWrittenTools, syncPassage, syncStructure]);
 
   function caretInSight() {
     const mark = caret.current;
@@ -1578,7 +1580,6 @@ export function Score({
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (onHeading(event.target) || passageDrag.current) return;
     contextTicket.current += 1;
-    blockClick.current = away;
     if (event.button === 0 && event.isPrimary && heldPointer.current === null) {
       heldPointer.current = event.pointerId;
       editor.setRestoreSheetPointer(true);
@@ -1808,6 +1809,9 @@ export function Score({
       tabIndex={0}
       onKeyDown={onKeyDown}
       onBlur={retireBeatDrag}
+      onPointerDownCapture={(event) => {
+        if (event.isPrimary && !passageDrag.current) blockClick.current = away;
+      }}
       onPointerDown={onPointerDown}
       onPointerMove={moveBeatDrag}
       onPointerUp={endBeatDrag}

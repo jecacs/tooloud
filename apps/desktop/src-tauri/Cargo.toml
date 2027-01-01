@@ -22,6 +22,15 @@ serde_json = "=1.0.157"
 tauri = { version = "=2.13.1", features = [] }
 uuid = { version = "=1.30.0", features = ["v4"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "=0.19.0" }
+webkit2gtk = { version = "=3.1.0", features = ["v2_20"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "std"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSString", "std"] }
+
 # Only for examples/plugin_window_stand_in.rs, which opens a window without a page.
 [dev-dependencies]
 tauri-runtime-wry = { version = "=2.14.0", default-features = false }

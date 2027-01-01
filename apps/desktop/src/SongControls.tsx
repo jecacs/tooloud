@@ -587,10 +587,24 @@ export function Projects({
               : null;
   const summary = detail ? `${label} · ${detail}` : label;
 
+  function closeLibrary() {
+    closeHistory(false);
+    setExpanded(false);
+    const opener = trigger.current;
+    if (opener?.isConnected && !opener.disabled && !opener.closest("[inert]")) {
+      opener.focus({ preventScroll: true });
+    } else if (!desk || desk.state().active?.editor === editor) {
+      focusScore();
+    }
+  }
+
   function toggleLibrary() {
-    if (expanded) closeHistory(false);
-    setExpanded(!expanded);
-    if (!expanded && status === "ready") void editor.listProjects();
+    if (expanded) {
+      closeLibrary();
+      return;
+    }
+    setExpanded(true);
+    if (status === "ready") void editor.listProjects();
   }
 
   return (
@@ -673,7 +687,7 @@ export function Projects({
           if (expanded && event.key === "Escape") {
             event.preventDefault();
             if (currentOpening.current) closeHistory(true);
-            else setExpanded(false);
+            else closeLibrary();
           }
         }}
       >
@@ -695,15 +709,14 @@ export function Projects({
               if (currentOpening.current) {
                 closeHistory(true);
               } else {
-                setExpanded(false);
-                trigger.current?.focus();
+                closeLibrary();
               }
             }
           }}
         >
           <div className="project-panel-heading">
             <h2>Project library</h2>
-            <button type="button" aria-label="Hide project library" onClick={toggleLibrary}>
+            <button type="button" aria-label="Hide project library" onClick={closeLibrary}>
               ×
             </button>
           </div>

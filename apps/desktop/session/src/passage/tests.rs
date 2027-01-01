@@ -1220,14 +1220,18 @@ fn cannot_skip_a_gap_or_exceed_the_sixteen_written_bar_limit() {
 
 #[test]
 fn each_technique_toggles_the_complete_single_chord() {
-    for name in [
-        "setLetRing",
-        "setPalmMute",
-        "dead",
-        "staccato",
-        "accent",
-        "heavyAccent",
-        "tenuto",
+    use librecompose_project_core::FrettedArticulation::{
+        Accent, Dead, HeavyAccent, Staccato, Tenuto,
+    };
+
+    for (name, let_ring, palm_mute, articulation) in [
+        ("setLetRing", true, false, None),
+        ("setPalmMute", false, true, None),
+        ("dead", false, false, Some(Dead)),
+        ("staccato", false, false, Some(Staccato)),
+        ("accent", false, false, Some(Accent)),
+        ("heavyAccent", false, false, Some(HeavyAccent)),
+        ("tenuto", false, false, Some(Tenuto)),
     ] {
         let (mut service, _, voice, neighbor) = duo();
         let initial = service.snapshot().clone();
@@ -1243,10 +1247,23 @@ fn each_technique_toggles_the_complete_single_chord() {
         assert!(matches!(&mark, Action::Edit { commands, .. } if commands.len() == 2));
         submit(&mut service, 2, mark);
         let marked = service.snapshot().clone();
-        assert_ne!(
-            contents(&events(&marked, voice)[1]),
-            contents(&events(&initial, voice)[1])
-        );
+        let before = events(&initial, voice)[1].notes();
+        let after = events(&marked, voice)[1].notes();
+        assert_eq!(before.len(), 2);
+        assert_eq!(after.len(), 2);
+        for (original, marked) in before.iter().zip(after) {
+            assert_eq!(marked.id(), original.id());
+            assert_eq!(marked.sounding(), original.sounding());
+            assert_eq!(marked.fingering(), original.fingering());
+            let NoteContent::Fretted(marked) = marked.content() else {
+                panic!("expected a fretted chord");
+            };
+            assert_eq!(
+                (marked.let_ring(), marked.palm_mute(), marked.articulation()),
+                (let_ring, palm_mute, articulation),
+                "{name}"
+            );
+        }
         assert_eq!(events(&marked, neighbor), events(&initial, neighbor));
         let (clear, _) = change(request(
             &marked,

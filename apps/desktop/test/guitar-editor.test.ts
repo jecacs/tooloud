@@ -367,6 +367,10 @@ test.each(["wrong staff", "wrong voice", "missing stop", "closed session"] as co
     await editor.open("guitarDuo");
     foreignStaff = part(editor, 1).staff;
     await apply(editor, { do: "addVoice", staff: state(editor).page.staff, voice: 4 });
+    if (scenario === "closed session") {
+      await editor.bars("copy");
+      expect(state(editor).page.clipboard?.token).toBeTruthy();
+    }
     const before = state(editor);
     submit.mockClear();
     read.mockClear();
@@ -376,8 +380,25 @@ test.each(["wrong staff", "wrong voice", "missing stop", "closed session"] as co
     await editor.perform({ do: "cancel" });
     expect(submit).toHaveBeenCalledTimes(3);
     expect(read).toHaveBeenCalledTimes(scenario === "closed session" ? 1 : 2);
-    expect(state(editor).page).toBe(before.page);
-    expect(state(editor).problem).toBeNull();
+    if (scenario === "closed session") {
+      const { page, range, barNotice, problem } = state(editor);
+      expect(page.score).toBe(before.page.score);
+      expect(page).toMatchObject({
+        canUndo: before.page.canUndo,
+        canRedo: before.page.canRedo,
+        lastOperation: before.page.lastOperation,
+        clipboard: null,
+      });
+      expect(range).toBeNull();
+      expect(barNotice).toMatch(/no longer available/i);
+      expect(problem).toMatchObject({ kind: "refused", message: "The owning score closed." });
+      await editor.perform({ do: "digit", digit: 8 });
+      expect(submit).toHaveBeenCalledTimes(3);
+      expect(read).toHaveBeenCalledOnce();
+    } else {
+      expect(state(editor).page).toBe(before.page);
+      expect(state(editor).problem).toBeNull();
+    }
   },
 );
 

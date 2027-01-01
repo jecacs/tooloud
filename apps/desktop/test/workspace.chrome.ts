@@ -350,17 +350,22 @@ async function colorContrast(window: EditorWindow, foreground: string, backgroun
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
-async function checkFocus(window: EditorWindow, control: Locator, hovered: boolean) {
+async function checkPressedFocus(window: EditorWindow, control: Locator, hovered: boolean) {
   expect(await control.getAttribute("aria-pressed")).toBe("true");
-  const state = await control.evaluate((element) => {
+  await checkFocus(window, control, hovered);
+}
+
+async function checkFocus(window: EditorWindow, control: Locator, hovered: boolean, paper = false) {
+  const state = await control.evaluate((element, paper) => {
     const { backgroundColor, outlineColor, outlineStyle, outlineWidth } = getComputedStyle(element);
+    const background = paper ? element.closest(".sheet") : element;
     return {
       focused: document.activeElement === element && element.matches(":focus-visible"),
       hovered: element.matches(":hover"),
       width: outlineStyle === "none" ? 0 : Number.parseFloat(outlineWidth),
-      colors: [outlineColor, backgroundColor] as const,
+      colors: [outlineColor, background ? getComputedStyle(background).backgroundColor : backgroundColor] as const,
     };
-  });
+  }, paper);
   expect(state.focused).toBe(true);
   expect(state.hovered).toBe(hovered);
   expect(state.width).toBeGreaterThan(0);
@@ -369,6 +374,79 @@ async function checkFocus(window: EditorWindow, control: Locator, hovered: boole
     `${control} focus contrast (hover: ${hovered})`,
   ).toBeGreaterThanOrEqual(3);
 }
+
+test.each(["paper tuning", "Tuning", "Capo", "Bend"] as const)(
+  "keyboard focus contrasts against the actual %s surface",
+  async (kind) => {
+    const window = await desk.open({ width: 1440, height: 900 });
+    const { page } = window;
+    try {
+      await window.choose("electricGuitar6");
+      await window.change("3");
+      const tuning = button(window, "Edit tuning from score");
+      if (kind === "paper tuning") {
+        await page.keyboard.press("Tab");
+        await tuning.focus();
+        await checkFocus(window, tuning, false, true);
+        await tuning.hover();
+        await checkFocus(window, tuning, true, true);
+        return;
+      }
+
+      if (kind === "Tuning") await tuning.click();
+      else if (kind === "Capo") await button(window, "Edit capo").click();
+      else await button(window, "Bend").click();
+      const dialog = page.getByRole("dialog", { name: kind, exact: true });
+      const confirm = dialog.getByRole("button", {
+        name: kind === "Bend" ? "Apply" : "Adjust the Fingering",
+        exact: true,
+      });
+      if (kind === "Tuning") await dialog.getByRole("textbox", { name: "String 1 pitch" }).fill("F4");
+      else if (kind === "Capo") await dialog.getByRole("textbox", { name: "Capo fret" }).fill("2");
+      else
+        await dialog
+          .getByRole("group", { name: "Bend shapes" })
+          .getByRole("button", { name: "Bend", exact: true })
+          .click();
+
+      const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+      await cancel.hover();
+      await page.keyboard.press("Tab");
+      await confirm.focus();
+      expect(await confirm.isEnabled()).toBe(true);
+      await checkFocus(window, confirm, false);
+      await confirm.hover();
+      await checkFocus(window, confirm, true);
+      await cancel.focus();
+      expect(await confirm.evaluate((node) => !node.matches(":focus-visible"))).toBe(true);
+      await checkFocus(window, cancel, false);
+
+      if (kind === "Tuning") {
+        for (const [pressed, unpressed] of [
+          ["Flats", "Sharps"],
+          ["Sharps", "Flats"],
+        ] as const) {
+          const selected = dialog.getByRole("button", { name: pressed, exact: true });
+          const other = dialog.getByRole("button", { name: unpressed, exact: true });
+          await selected.click();
+          await cancel.hover();
+          await page.keyboard.press("Tab");
+          await selected.focus();
+          await checkPressedFocus(window, selected, false);
+          await selected.hover();
+          await checkPressedFocus(window, selected, true);
+          await other.focus();
+          expect(await other.getAttribute("aria-pressed")).toBe("false");
+          await checkFocus(window, other, false);
+        }
+      }
+      await page.keyboard.press("Escape");
+      expect(await dialog.isVisible()).toBe(false);
+    } finally {
+      await page.close();
+    }
+  },
+);
 
 test.concurrent("wide pane toggles have matching visual and keyboard order and visible states", async () => {
   const window = await desk.open({ width: 1668, height: 1014, scale: 2 });
@@ -389,11 +467,11 @@ test.concurrent("wide pane toggles have matching visual and keyboard order and v
 
   await toggles[0].focus();
   await window.press("Tab");
-  await checkFocus(window, toggles[1], false);
+  await checkPressedFocus(window, toggles[1], false);
   await toggles[1].hover();
-  await checkFocus(window, toggles[1], true);
+  await checkPressedFocus(window, toggles[1], true);
   await window.press("Tab");
-  await checkFocus(window, toggles[2], false);
+  await checkPressedFocus(window, toggles[2], false);
 
   const paletteControls = window.page.getByRole("complementary", { name: "Editing palette" });
   const style = (name: string) =>
@@ -998,7 +1076,7 @@ test.concurrent("the compact duo gives the selected document track a contrasting
 
   const selected = fallback.getByRole("button", { name: "Select track 1", exact: true });
   const checkSelectedTrack = async (hovered: boolean) => {
-    await checkFocus(window, selected, hovered);
+    await checkPressedFocus(window, selected, hovered);
     const colors = await selected.evaluate((element) => {
       const { color, backgroundColor } = getComputedStyle(element);
       return [color, backgroundColor] as const;
@@ -1235,4 +1313,89 @@ test.concurrent("preview level works during playback without remounting or editi
   expect(await page.evaluate(() => globalThis.window.workspaceAudio.contexts)).toBe(0);
   expect(calls).toEqual(["preview"]);
   expect(window.complaints).toEqual([]);
+});
+
+test.each([
+  [1024, 800],
+  [720, 480],
+  [1280, 800],
+] as const)("the first detailed map row stays reachable while Playing at %i × %i", async (width, height) => {
+  const window = await desk.open({ width, height });
+  const { page } = window;
+  try {
+    await page.evaluate(silentPreview);
+    await window.choose("longGuitar");
+    if (!(await view(window).isVisible())) await window.togglePane("Global view");
+    const region = page.getByRole("region", { name: "Global view", exact: true });
+    const timeline = region.getByRole("button", { name: "Whole-score activity" });
+    const playing = region.locator(".overview-playing-label");
+    const play = button(window, "Play MIDI preview");
+    const stop = button(window, "Stop MIDI preview");
+    const firstRow = view(window).locator("tbody tr").first();
+    const firstCell = view(window).getByRole("button", { name: "Go to bar 1", exact: true });
+    const geometry = () =>
+      firstRow.evaluate((element) => {
+        const map = element.closest(".overview-map");
+        const pane = element.closest(".global-view");
+        const head = map?.querySelector("thead .overview-track");
+        if (!(map instanceof HTMLElement) || !pane || !head) throw new Error("Missing detailed map.");
+        const row = element.getBoundingClientRect();
+        const port = map.getBoundingClientRect();
+        const panel = pane.getBoundingClientRect();
+        return {
+          rowTop: row.top,
+          rowBottom: row.bottom,
+          headerBottom: head.getBoundingClientRect().bottom,
+          bottom: Math.min(port.top + map.clientTop + map.clientHeight, panel.bottom, innerHeight),
+        };
+      });
+    async function reachesFirstRow() {
+      await view(window).evaluate((element) => {
+        element.scrollTop = 0;
+      });
+      const { rowTop, rowBottom, headerBottom, bottom } = await geometry();
+      expect.soft(rowTop + 1).toBeGreaterThanOrEqual(headerBottom);
+      expect.soft(rowBottom).toBeLessThanOrEqual(bottom + 1);
+      const cell = await box(window, firstCell);
+      expect(
+        await firstCell.evaluate((node, { x, y }) => node.contains(document.elementFromPoint(x, y)), {
+          x: cell.x + cell.width / 2,
+          y: cell.y + cell.height / 2,
+        }),
+      ).toBe(true);
+      const range = await box(window, timeline);
+      expect(range.width).toBeGreaterThan(100);
+      expect(range.x + range.width).toBeLessThanOrEqual(width);
+      const master = await box(window, region.getByText("Master", { exact: true }));
+      const panel = await box(window, region);
+      expect(master.y).toBeGreaterThanOrEqual(panel.y);
+      expect(master.y + master.height).toBeLessThanOrEqual(panel.y + panel.height);
+      expect(master.x + master.width).toBeLessThanOrEqual(width);
+      await noDocumentOverflow(window);
+    }
+
+    await reachesFirstRow();
+    for (const section of [false, true]) {
+      if (section) {
+        const marker = button(window, "Section marker");
+        const showPalette = !(await marker.isVisible());
+        if (showPalette) await window.togglePane("Editing palette");
+        await marker.click();
+        const dialog = page.getByRole("dialog", { name: "Section", exact: true });
+        await dialog.getByRole("textbox").fill("Refrain");
+        await dialog.getByRole("button", { name: "OK", exact: true }).click();
+        await window.settle();
+        if (showPalette) await window.togglePane("Editing palette");
+        expect(await region.locator("[data-active-section]").count()).toBe(1);
+      }
+      await play.click();
+      await expect.poll(() => playing.innerText()).toMatch(/^Playing 1\b/u);
+      await reachesFirstRow();
+      await stop.click();
+      await playing.waitFor({ state: "detached" });
+      await reachesFirstRow();
+    }
+  } finally {
+    await page.close();
+  }
 });

@@ -537,6 +537,31 @@ test("minimum-size window keeps the eight-track switcher and honours both track 
     expect(await focused(lastRow)).toBe(true);
 
     const scrollport = page.locator(".overview-map");
+    const clipped = await lastRow.evaluate((element) => {
+      const map = element.closest(".overview-map");
+      if (!(map instanceof HTMLElement)) throw new Error("Missing track map.");
+      const bottom = map.getBoundingClientRect().top + map.clientTop + map.clientHeight;
+      const before = element.getBoundingClientRect();
+      map.scrollTop -= Math.ceil(bottom - (before.top + before.height / 2));
+      const row = element.getBoundingClientRect();
+      return { x: row.left + row.width / 2, y: (row.top + bottom) / 2, bottom, top: row.top, end: row.bottom };
+    });
+    expect(clipped.top).toBeLessThan(clipped.bottom);
+    expect(clipped.end).toBeGreaterThan(clipped.bottom);
+    expect(
+      await lastRow.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), clipped),
+    ).toBe(true);
+    const origin = await window.text();
+    await page.mouse.click(clipped.x, clipped.y);
+    await window.settle();
+    const clippedActions = page.getByRole("dialog", { name: "Track actions for Electric 8 8", exact: true });
+    expect.soft(await clippedActions.isVisible()).toBe(true);
+    expect(await window.text()).toBe(origin);
+    await page.keyboard.press("Escape");
+    await scrollport.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+
     await rowActions(window, "Electric 8 8");
     const edgeOffset = await scrollport.evaluate((element) => {
       element.scrollTop -= 16;
@@ -565,6 +590,11 @@ test("minimum-size window keeps the eight-track switcher and honours both track 
     expect(offset).toBe(20);
     const confirm = confirmation(window);
     await confirm.getByRole("button", { name: "Delete", exact: true }).click();
+    expect.soft(await confirm.getByRole("alert").isVisible()).toBe(true);
+    if (await confirm.isVisible()) {
+      expect(await confirm.getByRole("alert").innerText()).toContain("reopen Track actions");
+      await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+    }
     await confirm.waitFor({ state: "detached" });
     expect(await focused(window.paneToggle("Global view"))).toBe(true);
     expect(await hit(rowOpener(window, "Guitar 1"))).toBe(false);

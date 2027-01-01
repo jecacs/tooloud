@@ -479,6 +479,22 @@ interface PassageSubmission {
   answer: Submitted | CallError | null;
 }
 
+interface SubmissionAuthority {
+  unavailable: boolean;
+  terminal: CallError | null;
+  retireDecision?: () => void;
+}
+
+function observeSubmissionAuthority(authority: SubmissionAuthority, error: unknown): void {
+  if (!(error instanceof CallError)) return;
+  if (error.reason === "sessionUnavailable") authority.unavailable = true;
+  // A confirmed closure supersedes provisional custody evidence for this invocation.
+  if (authority.terminal?.reason === "closedSession") return;
+  if (error.reason === "closedSession" || (error.reason === "projectUncertain" && !authority.terminal)) {
+    authority.terminal = error;
+  }
+}
+
 interface TechniqueSubmission {
   readonly before: EditorState;
   readonly edit: LocalTechniqueEdit;
@@ -487,6 +503,8 @@ interface TechniqueSubmission {
   readonly ownsPlace: () => boolean;
   observedRevision: string;
   pending: number;
+  uncertain: boolean;
+  readonly authority: SubmissionAuthority;
   tentativeRefusal: string | null;
 }
 
@@ -622,6 +640,11 @@ const PASSAGE_CALL_REFUSALS = new Set([
   "projectUnsupported",
   "projectUnavailable",
 ]);
+/** Typed submit failures from before storage publication. Other replies need recovery. */
+function definiteSubmitFailure(error: CallError): boolean {
+  return PASSAGE_CALL_REFUSALS.has(error.reason);
+}
+
 // Keep one slot for an explicit retry after the automatic attempts time out.
 const MAX_PENDING_BAR_ATTEMPTS = BAR_ATTEMPTS + 1;
 function passageWait(submission: PassageSubmission): string {
@@ -785,12 +808,14 @@ export class Editor {
   #opening = 0;
   /** Counts the moves that were given up. Keys typed after such a move meant another place. */
   #lostMoves = 0;
+  #lastRefusedCaretRead = 0;
   /** Keys typed behind a click need that click to find its target. A new click gives them a new target. */
   #pendingClick: { placed: boolean } | null = null;
   /** Gestures that have not run yet. */
   #queued = 0;
   /** Includes work already removed from the gesture queue but still awaiting its answer. */
   #pending = 0;
+  #pendingCaretReads = 0;
   #sectionReading = false;
   #voiceReading = false;
   #beatRead: { cancelled: boolean } | null = null;
@@ -3372,6 +3397,7 @@ export class Editor {
       const click = gesture.do === "click" ? { placed: false } : null;
       const presentation = this.#presentation;
       const inputOwner = this.#inputOwner;
+      const activation = this.#documents?.activationOf(this);
       if (click) this.#pendingClick = click;
       const anchor = this.#pendingClick;
       const number = ++this.#lastGesture;
@@ -3380,7 +3406,26 @@ export class Editor {
       void this.#enqueue(async () => {
         this.#queued -= 1;
         try {
-          if (this.#opening > 0 || moves !== this.#lostMoves || this.#project.status !== "ready") return;
+          // A separately addressed bar does not depend on the refused placement.
+          const followsRefusedRead =
+            gesture.do === "goto" &&
+            moves + 1 === this.#lostMoves &&
+            this.#lastRefusedCaretRead === this.#lostMoves &&
+            current?.page === this.#state?.page &&
+            inputOwner === this.#inputOwner &&
+            current?.typed === "" &&
+            this.#state?.typed === "" &&
+            !admittedWindow &&
+            !stillPlaced &&
+            !anchor &&
+            !this.#pendingClick;
+          if (
+            this.#opening > 0 ||
+            (moves !== this.#lostMoves && !followsRefusedRead) ||
+            this.#project.status !== "ready" ||
+            this.#documents?.activationOf(this) !== activation
+          )
+            return;
           if (this.#barOwnerRetired || this.#barSubmission?.uncertain || this.#techniqueSubmission) return;
           if (SHEET_WRITES.has(gesture.do) && this.#refuseBeatCommand()) return;
           if (!click && (number <= this.#lostTargetThrough || (anchor && !anchor.placed))) return;
@@ -3706,7 +3751,7 @@ export class Editor {
         // the queued command needs the old fret target to still be on screen.
         if (!this.#canEnterDraft(before, guardDraft)) return;
         await this.#enterFret(Number(typed));
-        if (gesture.do === "confirm") return;
+        if (gesture.do === "confirm" || this.#opening > 0) return;
         if (gesture.do !== "click" && number <= this.#lostTargetThrough) return;
       }
     }
@@ -4900,6 +4945,22 @@ export class Editor {
     if (this.#barSubmission !== submission || !sameAuthority(before.page.score, target)) return null;
     this.#checkBarStorage(submission);
 
+    if (result instanceof CallError && result.reason === "closedSession") {
+      this.#loseBarAuthority();
+      return null;
+    }
+    if (
+      result instanceof CallError &&
+      definiteSubmitFailure(result) &&
+      !submission.uncertain &&
+      submission.pending === 0 &&
+      submission.acceptedRevision === null
+    ) {
+      this.#finishBars(submission);
+      this.#protectWaitingUndo();
+      this.#barNotice(result.message);
+      return null;
+    }
     if (result === null || result === "malformed" || result instanceof CallError) {
       return this.#reconcileBars(submission, result instanceof CallError ? result.message : CHECK_BARS);
     }
@@ -5121,11 +5182,10 @@ export class Editor {
       if (error instanceof CallError && error.reason === "projectUncertain") {
         submission.storageError = error;
         this.#checkBarStorage(submission);
-      } else if (
-        error instanceof CallError &&
-        (error.reason === "closedSession" || error.reason === "sessionUnavailable")
-      ) {
+      } else if (error instanceof CallError && error.reason === "closedSession") {
         this.#loseBarAuthority();
+      } else if (submission.placement && error instanceof CallError && error.reason === "sessionUnavailable") {
+        this.#barNotice(`Could not locate the first new bar. ${error.message} ${LOCATE_INSERTED_BARS}`);
       } else {
         retryNotice();
       }
@@ -5275,6 +5335,8 @@ export class Editor {
   async #setValue(value: WrittenValue): Promise<void> {
     const cell = currentCell(this.#now());
     if (cell.kind !== "space" && !(await this.#edit({ do: "changeDuration", event: cell.event, value }))) return;
+    // The acknowledged page still uses the previous input grid while Open is queued.
+    if (this.#opening > 0) return;
     this.#update({ step: value });
     if (!(await this.#read(this.#caretRequest()))) this.#lostMoves += 1;
   }
@@ -5457,6 +5519,8 @@ export class Editor {
       request: frozenRequest(this.#request(this.#caretRequest())),
       observedRevision: revision,
       pending: 0,
+      uncertain: false,
+      authority: { unavailable: false, terminal: null },
       tentativeRefusal: null,
       ownsPlace: () => {
         const live = this.#state;
@@ -5475,6 +5539,7 @@ export class Editor {
     this.#techniqueSubmission = submission;
     const current = this.#techniqueCurrent(submission, activation);
     if (!(await this.#deliverTechnique(submission, current))) {
+      submission.uncertain = true;
       this.#protectWaitingUndo();
       this.stopPlayback();
       if (current()) await this.#checkTechnique(submission, current, false);
@@ -5487,6 +5552,44 @@ export class Editor {
       (!this.#documents || (activation !== undefined && this.#documents.activationOf(this) === activation));
   }
 
+  #observeDeliveredAuthority(authority: SubmissionAuthority, source: Page, error: unknown): void {
+    observeSubmissionAuthority(authority, error);
+    if (!(error instanceof CallError) || error.reason !== "projectUncertain" || !source.project) return;
+    const project = source.project.id;
+    const session = source.score.session;
+    const ownsProject = () => {
+      const current = this.#state?.page;
+      return (
+        authority.terminal?.reason !== "closedSession" &&
+        !this.#barOwnerRetired &&
+        current?.score.session === session &&
+        current.project?.id === project
+      );
+    };
+    if (!ownsProject()) return;
+
+    // The delivery's own question may be blocking the editor queue. Other questions
+    // retain their handlers. The custody update itself always runs in that queue.
+    authority.retireDecision?.();
+    void this.#enqueue(async () => {
+      if (ownsProject() && this.#project.status !== "uncertain") this.#projectUncertain(error.message);
+    }, false).catch(() => {});
+  }
+
+  async #askSubmission(question: Question, authority: SubmissionAuthority): Promise<number | null> {
+    const decision = this.#ask(question);
+    const answer = this.#answer;
+    const retire = () => {
+      if (answer && this.#answer === answer) answer(null);
+    };
+    authority.retireDecision = retire;
+    try {
+      return await decision;
+    } finally {
+      if (authority.retireDecision === retire) delete authority.retireDecision;
+    }
+  }
+
   async #deliverTechnique(submission: TechniqueSubmission, current: () => boolean): Promise<boolean> {
     const { before, intent, request } = submission;
     if (!current() || submission.pending >= 2) return false;
@@ -5496,10 +5599,23 @@ export class Editor {
         submission.pending += 1;
         try {
           return await this.#port.submit(intent, request);
+        } catch (error) {
+          this.#observeDeliveredAuthority(submission.authority, before.page, error);
+          if (
+            submission.authority.terminal &&
+            (submission.authority.terminal.reason === "closedSession" || !before.page.project)
+          ) {
+            // The delivery can settle after its deadline and after the check's Read.
+            void this.#enqueue(async () => {
+              this.#techniqueAuthorityFailure(submission);
+            }).catch(() => {});
+          }
+          throw error;
         } finally {
           submission.pending -= 1;
         }
       }, "No technique edit answer came.");
+      if (this.#techniqueAuthorityFailure(submission)) return true;
       if (
         !current() ||
         beatClipboard !== undefined ||
@@ -5540,23 +5656,37 @@ export class Editor {
         return true;
       }
     } catch (error) {
-      return current() && this.#techniqueStorageFailure(submission, error);
+      if (!current()) return false;
+      if (this.#techniqueAuthorityFailure(submission)) return true;
+      if (
+        error instanceof CallError &&
+        definiteSubmitFailure(error) &&
+        !submission.uncertain &&
+        submission.pending === 0
+      ) {
+        this.#techniqueSubmission = null;
+        this.#protectWaitingUndo();
+        this.#update({ problem: { kind: "refused", message: error.message } });
+        return true;
+      }
     }
+    submission.uncertain = true;
     return false;
   }
 
   /** Read first on every check. An authoritative matching page makes another delivery unnecessary. */
   async #checkTechnique(submission: TechniqueSubmission, current: () => boolean, retry: boolean): Promise<void> {
     const { before, request } = submission;
+    if (this.#techniqueAuthorityFailure(submission)) return;
     const deliveryPendingAtRead = submission.pending !== 0;
     const page = await this.#readRecoveryPlacement(
       before,
       request,
       current,
-      (error) => this.#techniqueStorageFailure(submission, error),
+      (error) => observeSubmissionAuthority(submission.authority, error),
       validTechniqueProjection,
     );
-    if (!current()) return;
+    if (!current() || this.#techniqueAuthorityFailure(submission)) return;
     if (
       page &&
       verifiedRequestedWindow(page, request) &&
@@ -5568,7 +5698,7 @@ export class Editor {
       if (unchangedTechniquePage(before, page)) {
         const message = submission.tentativeRefusal;
         // An older delivery could commit after the read captured its snapshot.
-        if (message !== null && !deliveryPendingAtRead && submission.pending === 0) {
+        if (message !== null && !submission.uncertain && !deliveryPendingAtRead && submission.pending === 0) {
           this.#protectWaitingUndo();
           this.#techniqueSubmission = null;
           this.#update({ problem: { kind: "refused", message } });
@@ -5597,12 +5727,17 @@ export class Editor {
     return true;
   }
 
-  #techniqueStorageFailure(submission: TechniqueSubmission, error: unknown): boolean {
-    if (!submission.ownsPlace() || !(error instanceof CallError) || error.reason !== "projectUncertain") return false;
+  #techniqueAuthorityFailure(submission: TechniqueSubmission): boolean {
+    const error = submission.authority.terminal;
+    if (!submission.ownsPlace() || !error) return false;
     this.#techniqueSubmission = null;
     this.#protectWaitingUndo();
-    this.stopPlayback();
-    this.#projectUncertain(error.message);
+    if (error.reason === "closedSession") {
+      this.#loseBarAuthority();
+    } else {
+      this.stopPlayback();
+      this.#projectUncertain(error.message);
+    }
     return true;
   }
 
@@ -5633,70 +5768,79 @@ export class Editor {
     // A musical history step follows its changed region in Rust. Song information has no region.
     const request = this.#request(this.#caretRequest());
     const owner = this.#inputOwner;
-    const transitionActivation = transition ? this.#documents?.activationOf(this) : undefined;
-    const transitionCurrent = transition
-      ? () => {
-          const live = this.#state;
-          return (
-            this.#opening === 0 &&
-            !this.#barOwnerRetired &&
-            this.#inputOwner === owner &&
-            this.#documents?.activationOf(this) === transitionActivation &&
-            live?.page === before.page &&
-            sameDraftPlacement(before, live) &&
-            live.range === before.range
-          );
-        }
-      : undefined;
-    const submit = () => this.#port.submit(intent, request);
-    const answer = await this.#reach(
-      transition && transitionCurrent
-        ? async () => {
-            if (!transitionCurrent()) return null;
-            const result = await withinProjectWait(submit, "No transition edit answer came.");
-            if (!transitionCurrent()) return null;
-            if (verifiedTransitionReply(intent, result, transition, before, request)) return result;
-            if (recoverableTransitionReply(intent, result, before, request)) {
-              // A repaired receipt does not authorize displaying its fallback lane.
-              // Ask for the original lane and use only a separately checked recovery page.
-              const current = await this.#readRecoveryPlacement(before, request, transitionCurrent);
-              if (!transitionCurrent()) return null;
-              if (
-                current &&
-                revisionAtLeast(current.score.revision, result.page.score.revision) &&
-                !hasTransitionLane(current, before.page) &&
-                verifiedRequestedWindow(current, request) &&
-                validTransitionProjection(current)
-              )
-                return { ...result, page: current };
-            }
-            throw new Error("Invalid transition reply.");
-          }
-        : vibrato
-          ? () => withinProjectWait(submit, "No vibrato edit answer came.")
-          : submit,
-    );
-    const live = this.#state;
-    const retired = () => this.#inputOwner !== owner || live?.page !== before.page || !sameDraftPlacement(before, live);
-    if ((transitionCurrent && !transitionCurrent()) || (vibrato && retired())) return null;
-    if (!answer) {
-      await this.#refresh(intent.operation, before, anchoredNote, request, owner, transitionCurrent);
-      return null;
-    }
-    if (tie && retired()) return null;
+    const activation = this.#documents?.activationOf(this);
+    const samePlacement = (live: EditorState) => sameDraftPlacement(before, live) && live.range === before.range;
+    const active = () => {
+      const live = this.#state;
+      return this.#documents?.activationOf(this) === activation && !!live && samePlacement(live);
+    };
+    // A queued legacy Open still owns the old page until it actually replaces it.
+    const current = (acknowledged = false) =>
+      !this.#barOwnerRetired &&
+      this.#inputOwner === owner &&
+      this.#state?.page === before.page &&
+      (this.#opening === 0 || (acknowledged && active()));
+    const transitionCurrent = transition ? () => current() && active() : undefined;
+    const authority: SubmissionAuthority = { unavailable: false, terminal: null };
+    const check = (requireFence: () => boolean) => {
+      const live = this.#state;
+      if (!live || !current()) return Promise.resolve(false);
+      const same = samePlacement(live);
+      return this.#refresh(
+        intent.operation,
+        live,
+        same ? anchoredNote : null,
+        same ? request : this.#request(this.#caretRequest()),
+        owner,
+        !!transition,
+        requireFence,
+        authority,
+      );
+    };
+    const submit = async () => {
+      const result = await this.#port.submit(intent, request);
+      if (!transition || !transitionCurrent) return result;
+      if (verifiedTransitionReply(intent, result, transition, before, request)) return result;
+      if (recoverableTransitionReply(intent, result, before, request)) {
+        // A repaired receipt does not authorize displaying its fallback lane.
+        const page = await this.#readRecoveryPlacement(before, request, transitionCurrent);
+        if (
+          page &&
+          revisionAtLeast(page.score.revision, result.page.score.revision) &&
+          !hasTransitionLane(page, before.page) &&
+          verifiedRequestedWindow(page, request) &&
+          validTransitionProjection(page)
+        )
+          return { ...result, page };
+      }
+      throw new Error("Invalid transition reply.");
+    };
+    const reconcile = async (changed: boolean) => {
+      while (current()) {
+        this.#assertSubmissionAuthority(authority);
+        if (await check(() => changed)) return;
+        if (!current()) return;
+        this.#assertSubmissionAuthority(authority);
+        await this.#askSubmission(
+          {
+            kind: "lost",
+            message: "The score action needs a current score page. Press Enter or Escape to check the same action.",
+          },
+          authority,
+        );
+      }
+    };
+    const answer = await this.#reachSubmission(intent, before.page, submit, current, active, authority, check);
+    if (!answer || !current(answer.reply.result === "done")) return null;
     const { reply, page: projected } = answer;
     const history = action.do === "undo" || action.do === "redo";
     const checkedHistory =
       history &&
       reply.result === "done" &&
-      reply.operation === intent.operation &&
-      reply.change.kind === (action.do === "undo" ? "undone" : "redone") &&
-      reply.revision === String(BigInt(revision) + 1n) &&
-      verifiedPage(projected, session, reply.revision) &&
-      projected.score.revision === reply.revision &&
-      projected.lastOperation === intent.operation;
+      reply.change.kind !== "unchanged" &&
+      projected.score.revision === reply.revision;
     let page = projected;
-    if (checkedHistory) {
+    if (current() && active() && checkedHistory) {
       if (
         projected.staff === request.staff &&
         projected.voice === request.voice &&
@@ -5707,27 +5851,29 @@ export class Editor {
         page = await this.#followRestoredVoice(before.page, projected, request);
       }
     }
+    if (!current(reply.result === "done")) return null;
+    this.#assertSubmissionAuthority(authority);
+    const changed = reply.result === "done" && reply.change.kind !== "unchanged";
+    if (!active()) {
+      // The score still owns its commit. Its previous activation no longer owns placement.
+      if (changed) await reconcile(true);
+      return null;
+    }
     const through = this.#lastGesture;
     const lostTone = anchoredNote !== null && lostNoteTarget(before, page, anchoredNote);
     if (lostTone) this.#lostTargetThrough = through;
     const inputFence = lostTone ? { noteInputRevision: page.score.revision } : undefined;
     const sameRevisionHistory = history && sameAuthority(before.page.score, page.score);
     if (
-      (reply.result === "done" && reply.operation !== intent.operation) ||
-      (sameRevisionHistory
-        ? !validRepeatWindow(page.score) || !repeatWindowsAgree(before.page.score, page.score)
-        : !this.#show(page, page.caret, inputFence))
+      page.project?.id !== before.page.project?.id ||
+      !(sameRevisionHistory ? this.#canShow(page) : this.#show(page, page.caret, inputFence))
     ) {
       this.#protectWaitingUndo();
+      await reconcile(changed);
       return null;
     }
     if (sameRevisionHistory) this.#update({ page: { ...before.page, clipboard: page.clipboard ?? null } });
     if (lostTone) this.#select();
-    // Keep an acknowledged revision if the replacement fails, without surfacing obsolete feedback.
-    if (vibrato && this.#opening > 0 && reply.result !== "done") {
-      this.#protectWaitingUndo();
-      return reply;
-    }
     if (reply.result === "done") {
       if (page.lastOperation === intent.operation) this.#waitingUndo = null;
       else if (reply.change.kind !== "unchanged") this.#protectWaitingUndo();
@@ -5782,25 +5928,148 @@ export class Editor {
       this.#update({ problem: { kind: "refused", message } });
     } else {
       const message = "The score had changed. Press Enter to do this again, or Escape to leave it.";
-      if ((await this.#ask({ kind: "stale", message })) !== null) return this.#submit(action);
+      if ((await this.#ask({ kind: "stale", message })) !== null && active()) return this.#submit(action);
     }
     return reply;
   }
 
-  /**
-   * Calls Rust. If no answer comes, it makes exactly the same call again, and
-   * after three times it asks the musician. That is safe for an edit too: Rust
-   * knows its operation number and never applies it twice.
-   */
-  async #reach<T>(call: () => Promise<T>): Promise<T | null> {
-    do {
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+  #assertSubmissionAuthority(authority: SubmissionAuthority): void {
+    if (!authority.terminal) return;
+    if (authority.terminal.reason === "closedSession") this.#loseBarAuthority();
+    throw authority.terminal;
+  }
+
+  /** Waits for one immutable intent. A timeout ends a wait, not its delivery. */
+  async #reachSubmission(
+    intent: Intent,
+    source: Page,
+    send: () => Promise<Submitted>,
+    current: (acknowledged?: boolean) => boolean,
+    active: () => boolean,
+    authority: SubmissionAuthority,
+    check: (requireFence: () => boolean) => Promise<boolean>,
+  ): Promise<Submitted | null> {
+    let pending = 0;
+    let uncertain = false;
+    let accepted: Submitted | null = null;
+    let wake: ((answer: Submitted) => void) | undefined;
+    let attempts = BAR_ATTEMPTS;
+    let checking: (() => boolean) | undefined;
+
+    const checkedAcceptance = () => {
+      if (authority.unavailable) this.#lostTargetThrough = this.#lastGesture;
+      return accepted;
+    };
+
+    const deliver = async () => {
+      pending += 1;
+      try {
+        const answer = await send();
+        if (
+          !validSubmissionReply(answer, intent) ||
+          answer.page.project?.id !== source.project?.id ||
+          !this.#canShow(answer.page)
+        ) {
+          throw new Error("Invalid score action reply.");
+        }
+        if (
+          answer.reply.result === "done" &&
+          (!accepted || revisionAtLeast(answer.page.score.revision, accepted.page.score.revision))
+        ) {
+          accepted = answer;
+          wake?.(answer);
+        }
+        return answer;
+      } catch (error) {
+        this.#observeDeliveredAuthority(authority, source, error);
+        throw error;
+      } finally {
+        pending -= 1;
+      }
+    };
+
+    const requireFence = () => pending > 0 || authority.unavailable;
+    while (current()) {
+      this.#assertSubmissionAuthority(authority);
+      if (accepted) return checkedAcceptance();
+      for (
+        let attempt = 0;
+        attempt < attempts && pending < MAX_PENDING_BAR_ATTEMPTS && current() && (active() || checking?.());
+        attempt += 1
+      ) {
         try {
-          return await call();
+          const answer = await withinProjectWait(() => {
+            const late = new Promise<Submitted>((resolve) => {
+              wake = resolve;
+            });
+            return Promise.race([deliver(), late]);
+          }, "No score action answer came.");
+          if (!current(accepted !== null)) return null;
+          this.#assertSubmissionAuthority(authority);
+          if (accepted) return checkedAcceptance();
+          if (pending === 0 && (answer.reply.result === "stale" || !uncertain)) return answer;
+          // A refusal of a later replay is not a receipt for an earlier delivery.
+          uncertain = true;
+          break;
         } catch (error) {
+          if (!current(accepted !== null)) return null;
+          this.#assertSubmissionAuthority(authority);
+          if (accepted) return checkedAcceptance();
+          if (error instanceof CallError && definiteSubmitFailure(error) && !uncertain && pending === 0) throw error;
+          uncertain = true;
+          if (authority.unavailable) break;
+        } finally {
+          wake = undefined;
+        }
+      }
+      if (!current(accepted !== null)) return null;
+      this.#assertSubmissionAuthority(authority);
+      if (accepted) return checkedAcceptance();
+      const decision = await this.#askSubmission(
+        {
+          kind: "lost",
+          message:
+            "The score action result is unknown. Press Enter to check the same action, or Escape to check without submitting.",
+        },
+        authority,
+      );
+      if (!current(accepted !== null)) return null;
+      this.#assertSubmissionAuthority(authority);
+      if (accepted) return checkedAcceptance();
+      if (decision === null || pending >= MAX_PENDING_BAR_ATTEMPTS) {
+        const fenced = requireFence();
+        if (await check(requireFence)) return null;
+        if (!current(accepted !== null)) return null;
+        this.#assertSubmissionAuthority(authority);
+        if (accepted) return checkedAcceptance();
+        if (decision === null && !fenced && !requireFence() && !accepted) return null;
+        attempts = 0;
+      } else {
+        const activation = this.#documents?.activationOf(this);
+        checking = () =>
+          !this.#documents || (activation !== undefined && this.#documents.activationOf(this) === activation);
+        attempts = requireFence() ? 1 : BAR_ATTEMPTS;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Retries a caret read or the legacy Open. After three failures it asks the musician.
+   * Mutations use the keyed submission path above.
+   */
+  async #reach<T>(call: () => Promise<T>, current = () => true): Promise<T | null> {
+    do {
+      for (let attempt = 0; attempt < 3 && current(); attempt += 1) {
+        try {
+          const result = await call();
+          return current() ? result : null;
+        } catch (error) {
+          if (!current()) return null;
           if (error instanceof Error && "reason" in error) throw error;
         }
       }
+      if (!current()) return null;
       if (!this.#state) throw new Error("No answer came.");
     } while (
       (await this.#ask({
@@ -5833,6 +6102,7 @@ export class Editor {
       const page = await withinProjectWait(() => this.#port.read(current.score.session, wanted), "No score page came.");
       if (
         this.#state?.page !== before ||
+        page?.project?.id !== current.project?.id ||
         !navigationPage(page, current, slot.staff, slot.voice, point, point.onset, request.step)
       )
         return current;
@@ -5857,6 +6127,7 @@ export class Editor {
     return !this.#opening &&
       this.#state?.page === before.page &&
       verifiedPage(restored, session, revision) &&
+      restored.project?.id === projected.project?.id &&
       restored.score.revision === revision &&
       repeatWindowsAgree(projected.score, restored.score) &&
       restored.lastOperation === projected.lastOperation &&
@@ -5879,15 +6150,16 @@ export class Editor {
     anchoredNote: Name | null,
     request: PageRequest,
     owner: symbol,
-    transitionCurrent?: () => boolean,
-  ): Promise<void> {
+    transitionEdit: boolean,
+    requireFence: () => boolean,
+    authority: SubmissionAuthority,
+  ): Promise<boolean> {
     const source = before.page;
     const { revision } = source.score;
     const waiting = this.#waitingUndo;
     const current = () => {
       const live = this.#state;
       return (
-        (!transitionCurrent || transitionCurrent()) &&
         this.#opening === 0 &&
         !this.#barOwnerRetired &&
         this.#inputOwner === owner &&
@@ -5896,12 +6168,26 @@ export class Editor {
         live.range === before.range
       );
     };
-    const page = await this.#readRecoveryPlacement(before, request, current);
-    if (!page || !current() || (transitionCurrent && !validTransitionProjection(page))) return;
+    const page = await this.#readRecoveryPlacement(
+      before,
+      request,
+      current,
+      (error) => observeSubmissionAuthority(authority, error),
+      undefined,
+      (wanted) => this.#readCaretPage(source.score.session, wanted, "No score page came."),
+    );
+    if (!current()) return false;
+    this.#assertSubmissionAuthority(authority);
+    if (
+      !page ||
+      (requireFence() && page.score.revision === revision) ||
+      (transitionEdit && !validTransitionProjection(page))
+    )
+      return false;
     const lostTone = anchoredNote !== null && lostNoteTarget(before, page, anchoredNote);
     // Publishing the new page fences writes admitted during the read too. Undo still uses the cutoff from Escape.
     const inputFence = lostTone ? { noteInputRevision: page.score.revision } : undefined;
-    if (!this.#show(page, page.caret, inputFence)) return;
+    if (!this.#show(page, page.caret, inputFence)) return false;
     if (waiting && page.lastOperation === operation && page.score.revision === String(BigInt(revision) + 1n)) {
       this.#waitingUndo = { ...waiting, operation };
     } else if (anchoredNote === null && waiting && page.score.revision !== revision) {
@@ -5909,6 +6195,7 @@ export class Editor {
       if (!hasTarget(currentCell(this.#now()), before.selected, event)) this.#lostTargetThrough = waiting.through;
     }
     this.#select(lostTone ? undefined : before.selected);
+    return true;
   }
 
   async #readRecoveryPlacement(
@@ -5917,15 +6204,16 @@ export class Editor {
     current: () => boolean,
     readError?: (error: unknown, wanted: PageRequest) => void,
     checkProjection?: (page: Page) => boolean,
+    readPage = (wanted: PageRequest) =>
+      withinProjectWait(() => this.#port.read(before.page.score.session, wanted), "No score page came."),
   ): Promise<Page | null> {
     const source = before.page;
-    const { session } = source.score;
     const position = currentStop(before);
     const row = source.score.parts.flatMap(({ staves }) => staves).findIndex(({ staff }) => staff === source.staff);
     const read = async (wanted: PageRequest): Promise<Page | "unknownName" | "unknownVoice" | null> => {
       if (!current()) return null;
       try {
-        const page = await withinProjectWait(() => this.#port.read(session, wanted), "No score page came.");
+        const page = await readPage(wanted);
         return current() && verifiedRecoveryPage(page, source, wanted, position, checkProjection) ? page : null;
       } catch (error) {
         if (!current()) return null;
@@ -5962,8 +6250,22 @@ export class Editor {
     return page;
   }
 
+  #readCaretPage(session: Name, request: PageRequest, timeout: string): Promise<Page> {
+    if (this.#pendingCaretReads >= MAX_PENDING_BAR_ATTEMPTS)
+      return Promise.reject(new Error("Previous caret reads are still pending."));
+    this.#pendingCaretReads += 1;
+    return withinProjectWait(async () => {
+      try {
+        return await this.#port.read(session, request);
+      } finally {
+        this.#pendingCaretReads -= 1;
+      }
+    }, timeout);
+  }
+
   async #readProjection(caret: CaretRequest, bar?: number, staff?: Name): Promise<Page | null> {
-    const before = this.#now().page;
+    const source = this.#now();
+    const before = source.page;
     const target = staff ?? before.staff;
     const request = {
       ...this.#request(caret, bar),
@@ -5971,10 +6273,32 @@ export class Editor {
       voice: voiceForStaff(before.score, target, before.voice),
     };
     const owner = this.#inputOwner;
-    const page = await this.#reach(() => this.#port.read(before.score.session, request));
+    const activation = this.#documents?.activationOf(this);
+    const current = () => {
+      const live = this.#state;
+      return (
+        owner === this.#inputOwner &&
+        live?.page === before &&
+        sameDraftPlacement(source, live) &&
+        this.#documents?.activationOf(this) === activation
+      );
+    };
+    let attempts = 0;
+    const page = await this.#reach(() => {
+      attempts += 1;
+      return this.#readCaretPage(before.score.session, request, "No caret page came.");
+    }, current).catch((error: unknown) => {
+      if (current()) {
+        this.#lostMoves += 1;
+        if (attempts === 1 && !staff && "number" in caret && definiteCaretRefusal(error)) {
+          this.#lastRefusedCaretRead = this.#lostMoves;
+        }
+      }
+      throw error;
+    });
     if (
       !page ||
-      owner !== this.#inputOwner ||
+      !current() ||
       page.staff !== target ||
       page.voice !== request.voice ||
       page.score?.session !== before.score.session ||
@@ -6000,12 +6324,57 @@ export class Editor {
         caret: page.caret,
       };
     }
-    return page;
+    try {
+      if (
+        !verifiedRecoveryPage(page, before, request, currentStop(source)) ||
+        !verifiedRequestedWindow(page, request) ||
+        // A deleted measure's display fallback cannot authorize queued note entry.
+        ("measure" in caret && !page.score.measures.some(({ measure }) => measure === caret.measure)) ||
+        (sameAuthority(page.score, before.score) &&
+          !before.score.measures.every((known) =>
+            page.score.measures.every(
+              (bar) => (bar.number !== known.number && bar.measure !== known.measure) || sameBar(bar, known),
+            ),
+          ))
+      )
+        return null;
+      return page;
+    } catch {
+      // Parsing malformed cell geometry also retires the move and its queued input.
+      return null;
+    }
   }
 
   async #read(caret: CaretRequest, bar?: number): Promise<boolean> {
+    const source = this.#now();
+    const activation = this.#documents?.activationOf(this);
     const page = await this.#readProjection(caret, bar);
-    return page !== null && this.#show(page);
+    const live = this.#state;
+    return (
+      page !== null &&
+      this.#documents?.activationOf(this) === activation &&
+      live?.page === source.page &&
+      sameDraftPlacement(source, live) &&
+      this.#show(page)
+    );
+  }
+
+  #canShow(page: Page): boolean {
+    const before = this.#state?.page;
+    if (!before) return false;
+    const { score } = before;
+    return (
+      (!this.#documents || validDocumentPage(page)) &&
+      validPageBassClaims(page) &&
+      validScoreBends(page.score) &&
+      validScoreFrettedTechniques(page.score) &&
+      page.score.session === score.session &&
+      revisionAtLeast(page.score.revision, score.revision) &&
+      validRepeatWindow(page.score) &&
+      (page.score.revision !== score.revision || repeatWindowsAgree(score, page.score)) &&
+      (page.score === score || validRepeatTransitions(page.score)) &&
+      (page.staff === before.staff || !!activePart(page)?.instrument)
+    );
   }
 
   /** Only a page for the current session can replace it, and revisions never go backwards. */
@@ -6030,21 +6399,7 @@ export class Editor {
     >,
   ): boolean {
     const before = this.#now();
-    const { score } = before.page;
-    if (
-      (this.#documents && !validDocumentPage(page)) ||
-      !validPageBassClaims(page) ||
-      !validScoreBends(page.score) ||
-      !validScoreFrettedTechniques(page.score)
-    )
-      return false;
-    if (page.score.session !== score.session || !revisionAtLeast(page.score.revision, score.revision)) return false;
-    if (
-      !validRepeatWindow(page.score) ||
-      (page.score.revision === score.revision && !repeatWindowsAgree(score, page.score)) ||
-      (page.score !== score && !validRepeatTransitions(page.score))
-    )
-      return false;
+    if (!this.#canShow(page)) return false;
     // Only a checked beat extension supplies a beat range for its new projection.
     const retireBeats =
       before.range?.kind === "beats" && (before.page !== page || before.caret !== caret)
@@ -6433,6 +6788,7 @@ function navigationPlacement(
   point: BarPoint,
   onset: Exact | null,
   step: WrittenValue,
+  edge: "first" | "last" = "first",
 ): boolean {
   const placed = page?.stops?.[page.caret];
   if (
@@ -6445,6 +6801,7 @@ function navigationPlacement(
     return false;
   }
   if (onset === null) {
+    if (edge === "last") return page.caret === page.stops.findLastIndex((stop) => sameBar(stop, point));
     return placed.onset === "0" && page.caret === page.stops.findIndex((stop) => sameBar(stop, point));
   }
 
@@ -7370,7 +7727,7 @@ function verifiedRecoveryPage(
     return (
       ("number" in caret || page.score.revision !== revision) &&
       stop.number === Math.min(number, page.score.measureCount) &&
-      navigationPlacement(page, page.score, active, stop, null, request.step)
+      navigationPlacement(page, page.score, active, stop, null, request.step, "number" in caret ? caret.onset : "first")
     );
   }
   if (
@@ -7495,6 +7852,51 @@ function verifiedPassageAnswer(submission: PassageSubmission, answer: Submitted)
   );
 }
 
+function validSubmissionReply(answer: Submitted, intent: Intent): boolean {
+  const { reply, page } = answer ?? {};
+  if (!reply || !verifiedPage(page, intent.session, intent.expected)) return false;
+  switch (reply.result) {
+    case "done": {
+      if (
+        reply.operation !== intent.operation ||
+        !reply.change ||
+        !revisionAtLeast(page.score.revision, reply.revision)
+      ) {
+        return false;
+      }
+      const { change } = reply;
+      if (change.kind === "unchanged") {
+        return (
+          reply.revision === intent.expected &&
+          (page.score.revision !== intent.expected ||
+            (intent.action.do === "undo" ? !page.canUndo : intent.action.do !== "redo" || !page.canRedo))
+        );
+      }
+      const kind = intent.action.do === "undo" ? "undone" : intent.action.do === "redo" ? "redone" : "edited";
+      return (
+        change.kind === kind &&
+        typeof change.transaction === "string" &&
+        Array.isArray(change.notes) &&
+        change.notes.every((note) => typeof note === "string") &&
+        Array.isArray(change.events) &&
+        change.events.every((event) => typeof event === "string") &&
+        reply.revision === String(BigInt(intent.expected) + 1n) &&
+        (page.score.revision !== reply.revision || page.lastOperation === intent.operation)
+      );
+    }
+    case "refused":
+      return typeof reply.refusal?.reason === "string" && typeof reply.refusal.message === "string";
+    case "stale":
+      return (
+        reply.current === page.score.revision &&
+        reply.current !== intent.expected &&
+        page.lastOperation !== intent.operation
+      );
+    default:
+      return false;
+  }
+}
+
 /** Each attempt owns one transport handler, even if its deadline expires first. */
 function attemptBar(port: SessionPort, submission: BarSubmission): Promise<BarAnswer> {
   const { intent, request } = submission;
@@ -7544,6 +7946,25 @@ function lostSaveAuthority(reason: string): boolean {
     reason === "sessionUnavailable" ||
     reason === "staleRevision" ||
     reason === "badRevision"
+  );
+}
+
+function definiteCaretRefusal(error: unknown): boolean {
+  if (
+    !(error instanceof CallError) ||
+    typeof error.reason !== "string" ||
+    !error.reason.trim() ||
+    !error.message.trim()
+  )
+    return false;
+  const { reason } = error;
+  return (
+    !lostSaveAuthority(reason) &&
+    reason !== "badAnswer" &&
+    reason !== "projectUncertain" &&
+    reason !== "projectUnavailable" &&
+    reason !== "projectBusy" &&
+    reason !== "projectStorageFailed"
   );
 }
 

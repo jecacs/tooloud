@@ -119,7 +119,7 @@
 
 .saved-versions th small {
   margin-block-start: 4px;
-  color: var(--muted);
+  color: var(--text);
 }
 
 .saved-versions button[aria-disabled="true"] {

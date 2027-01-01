@@ -241,7 +241,7 @@ test.each([
   expect(pitches(editor, 2)).toEqual([[], [71]]);
 });
 
-test.each(["cached", "present but empty", "current"] as const)(
+test.each(["cached", "present but empty", "omitted", "current"] as const)(
   "navigation preserves session metadata with a %s reply",
   async (variant) => {
     let cached: Page | null = null;
@@ -256,6 +256,10 @@ test.each(["cached", "present but empty", "current"] as const)(
         const page = await rust.read(session, request);
         if (variant === "present but empty") {
           return { ...page, clipboard: null, project: null, canUndo: false, canRedo: true, lastOperation: null };
+        }
+        if (variant === "omitted") {
+          const { clipboard: _clipboard, project: _project, ...withoutMetadata } = page;
+          return { ...withoutMetadata, canUndo: false, canRedo: true, lastOperation: null };
         }
         const metadata = variant === "cached" ? cached : current;
         if (!metadata) throw new Error("Missing test metadata.");
@@ -287,6 +291,26 @@ test.each(["cached", "present but empty", "current"] as const)(
     expect(editor.project()).toBe(project);
   },
 );
+
+test("a Rust read that omits an empty clipboard preserves the compatibility null on the current page", async () => {
+  const read = vi.fn<RustPort["read"]>(async (session, request) => {
+    const reply = await rust.read(session, request);
+    expect(reply).not.toHaveProperty("clipboard");
+    return reply;
+  });
+  const editor = new Editor({
+    ...rust,
+    open: async (...args) => ({ ...(await rust.open(...args)), clipboard: null }),
+    read,
+  });
+  await editor.open("guitarDuo");
+  const source = state(editor).page;
+  expect(source.clipboard).toBeNull();
+  expect(await selectTrack(editor, staff(editor, 1))).toBe(true);
+  expect(read).toHaveBeenCalledOnce();
+  expect(state(editor).page.clipboard).toBeNull();
+  expect(state(editor).page.score).toEqual(source.score);
+});
 
 test("a delayed track read orders later keys and fences a sheet click from the previous part", async () => {
   const reading = defer();

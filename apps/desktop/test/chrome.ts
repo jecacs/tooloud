@@ -1,8 +1,9 @@
 import { fileURLToPath } from "node:url";
 import type { Box } from "@too-loud/notation-adapter";
-import { type Browser, type ConsoleMessage, chromium, type Page, type Request } from "playwright-core";
+import { type Browser, type ConsoleMessage, chromium, type Page, type Request, type Route } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
 import type { Page as ScorePage, Submitted } from "../src/session/protocol.ts";
+import { consumeExpectedAbort, isBrowserComplaint, registerPageComplaints } from "./chrome-complaints.ts";
 import { type editorShortcuts, shortcutsIn } from "./shortcuts.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -71,8 +72,6 @@ const isAboutLoading = ({ name, message }: Error) =>
   (name === "NetworkError" && message === "A network error occurred.") ||
   (name === "TypeError" &&
     (message === "Failed to fetch" || /^Failed to fetch dynamically imported module: https?:\/\/\S+$/.test(message)));
-
-const isComplaint = (message: ConsoleMessage) => ["error", "warning"].includes(message.type());
 
 const isDroppedResource = (message: ConsoleMessage) =>
   message.type() === "error" &&
@@ -199,7 +198,7 @@ async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Pro
     if (!isAboutLoading(error)) fail(error);
   };
   const onConsole = (message: ConsoleMessage) => {
-    if (isComplaint(message) && !isDroppedResource(message)) remember(new Error(message.text()));
+    if (isBrowserComplaint(message) && !isDroppedResource(message)) remember(new Error(message.text()));
   };
   const onCrash = () => fail(new Error("Page crashed"));
   const onClose = () => {
@@ -248,6 +247,7 @@ async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Pro
     const ready = await Promise.race([loading, failed, late]);
     // An event can still fail startup before the window is handed over.
     if (signal.aborted) await failed;
+    ready.checkComplaintsAtTestEnd();
     return ready;
   } catch (error) {
     retiring.abort();
@@ -296,6 +296,8 @@ export class Window {
   readonly unlisten: () => void;
   /** Calls to Rust that have no answer yet. */
   private waiting = 0;
+  private readonly complaintSources: string[] = [];
+  private readonly expectedAborts = new Map<string, number>();
   private readonly hasCaret: boolean;
 
   constructor(page: Page, shortcuts: ReturnType<typeof editorShortcuts>, hasCaret = true) {
@@ -306,9 +308,18 @@ export class Window {
     page.setDefaultTimeout(5000);
     const onRequest = () => (this.waiting += 1);
     const onRequestEnd = () => (this.waiting -= 1);
-    const onPageError = (error: Error) => this.complaints.push(String(error));
+    const onPageError = (error: Error) => {
+      this.complaints.push(String(error));
+      this.complaintSources.push(error.stack ?? this.page.url?.() ?? "");
+    };
     const onConsole = (message: ConsoleMessage) => {
-      if (isComplaint(message)) this.complaints.push(message.text());
+      if (isBrowserComplaint(message) && !consumeExpectedAbort(message, this.expectedAborts)) {
+        this.complaints.push(message.text());
+        const source = message.location?.();
+        this.complaintSources.push(
+          source?.url ? `${source.url}:${source.lineNumber}:${source.columnNumber}` : (this.page.url?.() ?? ""),
+        );
+      }
     };
     page.on("request", onRequest);
     page.on("requestfinished", onRequestEnd);
@@ -322,6 +333,16 @@ export class Window {
       page.off("pageerror", onPageError);
       page.off("console", onConsole);
     };
+  }
+
+  checkComplaintsAtTestEnd(): void {
+    registerPageComplaints(this.page, this.complaints, this.expectedAborts, this.complaintSources);
+  }
+
+  async abortExpectedRequest(route: Route): Promise<void> {
+    const url = route.request().url();
+    this.expectedAborts.set(url, (this.expectedAborts.get(url) ?? 0) + 1);
+    await route.abort("failed");
   }
 
   async press(...keys: string[]): Promise<void> {

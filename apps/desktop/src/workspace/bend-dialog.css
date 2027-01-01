@@ -150,6 +150,7 @@
 }
 
 .bend-dialog .bend-apply:enabled {
+  --control-focus: var(--accent-ink);
   background: var(--accent);
   color: var(--accent-ink);
   font-weight: 650;

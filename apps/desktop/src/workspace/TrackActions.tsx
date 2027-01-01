@@ -127,6 +127,7 @@ export function TrackActionsDialog({
     }
     if (action.do === "deletePart") {
       held.current = basis;
+      setFailure(false);
       setConfirming(true);
       return;
     }
@@ -136,9 +137,9 @@ export function TrackActionsDialog({
 
   function confirm() {
     const basis = held.current;
-    if (closed.current || composing.current || !basis) return;
+    if (closed.current || composing.current || !basis || failure) return;
     if (!canConfirm()) {
-      dismiss();
+      setFailure(true);
       return;
     }
     held.current = null;
@@ -189,11 +190,17 @@ export function TrackActionsDialog({
             Delete track {index + 1}, “{trackName(part.instrument, source, index, "full")}”, and every note on it in all
             bars. The shared bar grid stays in place.
           </p>
+          {failure && <p role="alert">Track was not deleted. Return to the editing caret and reopen Track actions.</p>}
           <div className="song-information-actions">
             <button type="button" ref={cancel} onClick={dismiss}>
               Cancel
             </button>
-            <button type="button" className="delete-track-confirm" onClick={confirm}>
+            <button
+              type="button"
+              className="delete-track-confirm"
+              aria-disabled={failure || undefined}
+              onClick={confirm}
+            >
               Delete
             </button>
           </div>

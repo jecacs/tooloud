@@ -29,6 +29,26 @@ type Call = "open" | "read" | "overview" | "submit" | "preview" | "project" | "s
 type Send = <T>(call: Call, body: object, signal?: AbortSignal) => Promise<T>;
 const isImport = (call: Call): call is ImportCall => call in IMPORT_CALLS;
 
+function badReadError(): CallError {
+  return new CallError("badAnswer", "The score page returned an invalid error reply.");
+}
+
+/** A checked Read refusal must carry the actual diagnostic strings. */
+function readError(raw: unknown): CallError {
+  if (
+    isRecord(raw) &&
+    Object.hasOwn(raw, "reason") &&
+    Object.hasOwn(raw, "message") &&
+    typeof raw.reason === "string" &&
+    raw.reason.trim() &&
+    typeof raw.message === "string" &&
+    raw.message.trim()
+  ) {
+    return new CallError(raw.reason, raw.message);
+  }
+  return badReadError();
+}
+
 /** The native window asks Rust directly. */
 const native: Send = async <T>(call: Call, body: object) => {
   try {
@@ -36,6 +56,10 @@ const native: Send = async <T>(call: Call, body: object) => {
       call: body,
     });
   } catch (error) {
+    if (call === "read") {
+      if (isRecord(error) && "reason" in error) throw readError(error);
+      throw error;
+    }
     const known = error as { reason?: unknown; message?: unknown };
     if (typeof known?.reason === "string") throw new CallError(known.reason, String(known.message));
     throw error;
@@ -56,6 +80,10 @@ function preview(client: string): Send {
     });
     if (!response.ok) throw new Error(await response.text());
     const received: unknown = await response.json();
+    if (call === "read" && isRecord(received) && Object.hasOwn(received, "error")) {
+      if (Object.keys(received).length !== 1) throw badReadError();
+      throw readError(received.error);
+    }
     if (call === "preview" && (!isRecord(received) || hasClickFields(received))) throw invalidPractice();
     if (
       call === "scoreExport" &&

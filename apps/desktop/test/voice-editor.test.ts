@@ -159,32 +159,43 @@ test("local and off-window map changes pick the destination's numbered slot or v
   expect(currentStop(state(editor)).number).toBe(17);
 });
 
-test("a same-revision voice read carries local history metadata and rejects a stop from another lane", async () => {
-  let malformed = false;
-  let cached = false;
-  const read = vi.fn<RustPort["read"]>(async (session, request) => {
-    const page = await rust.read(session, request);
-    if (malformed) return { ...page, voice: 4 };
-    if (cached) return { ...page, clipboard: null, canUndo: false, lastOperation: null };
-    return page;
-  });
-  const editor = new Editor({ ...rust, read });
-  await editor.open("guitarDuo");
-  await editor.bars("copy");
-  await addVoice(editor, 4);
-  const before: Page = state(editor).page;
-  malformed = true;
-  expect(await editor.selectVoice(1, state(editor))).toBe(false);
-  expect(state(editor).page).toBe(before);
-  malformed = false;
-  cached = true;
-  expect(await editor.selectVoice(1, state(editor))).toBe(true);
-  expect(state(editor).page).toMatchObject({
-    clipboard: before.clipboard,
-    canUndo: true,
-    lastOperation: before.lastOperation,
-  });
-});
+test.each(["omitted", "explicitly empty"] as const)(
+  "a same-revision voice read with %s metadata carries local history and rejects a stop from another lane",
+  async (metadata) => {
+    let malformed = false;
+    let cached = false;
+    const read = vi.fn<RustPort["read"]>(async (session, request) => {
+      const page = await rust.read(session, request);
+      if (malformed) return { ...page, voice: 4 };
+      if (cached) {
+        const { clipboard: _clipboard, ...withoutClipboard } = page;
+        return {
+          ...withoutClipboard,
+          ...(metadata === "explicitly empty" ? { clipboard: null } : {}),
+          canUndo: false,
+          lastOperation: null,
+        };
+      }
+      return page;
+    });
+    const editor = new Editor({ ...rust, read });
+    await editor.open("guitarDuo");
+    await editor.bars("copy");
+    await addVoice(editor, 4);
+    const before: Page = state(editor).page;
+    malformed = true;
+    expect(await editor.selectVoice(1, state(editor))).toBe(false);
+    expect(state(editor).page).toBe(before);
+    malformed = false;
+    cached = true;
+    expect(await editor.selectVoice(1, state(editor))).toBe(true);
+    expect(state(editor).page).toMatchObject({
+      clipboard: before.clipboard,
+      canUndo: true,
+      lastOperation: before.lastOperation,
+    });
+  },
+);
 
 test.each(["read fails", "newer read", "different staff"])(
   "Redo keeps Rust's usable history page when the voice placement %s",

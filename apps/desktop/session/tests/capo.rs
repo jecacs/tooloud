@@ -176,7 +176,22 @@ fn an_offered_capo_stop_can_still_conflict_with_another_voice_at_commit() {
 #[test]
 fn a_mixed_capo_edit_preserves_both_clipboards_and_the_written_technique() {
     let mut host = Host::default();
-    let page = open(&mut host, "guitarDuo");
+    let mut request = page_request();
+    request["count"] = json!(3);
+    let page = call(
+        &mut host,
+        json!({"call":"open","score":"guitarDuo","page":request}),
+    );
+    request["staff"] = page["staff"].clone();
+    let send = |host: &mut Host, page: &Json, operation: u128, action: Json| {
+        call(
+            host,
+            json!({"call":"submit","page":request,"intent":{
+                "session":page["score"]["session"],"expected":page["score"]["revision"],
+                "operation":format!("{operation:032x}"),"action":action
+            }}),
+        )
+    };
     let id = note(&page)["note"].clone();
     let technique = edit(
         &mut host,
@@ -215,9 +230,60 @@ fn a_mixed_capo_edit_preserves_both_clipboards_and_the_written_technique() {
     assert_eq!(refused["page"], *page);
     let replayed = submit(&mut host, page, 3, beat_copy);
     assert_eq!(replayed, captured);
-    let changed = edit(&mut host, page, 4, &[capo(page, 2, "frets", json!([]))]);
-    assert_eq!(accepted(&changed)["clipboard"], page["clipboard"]);
-    assert_eq!(note(accepted(&changed))["letRing"], true);
+    let changed = send(
+        &mut host,
+        page,
+        4,
+        json!({"do":"edit","edits":[capo(page, 2, "frets", json!([]))]}),
+    );
+    let changed = accepted(&changed);
+    assert_eq!(changed["clipboard"], page["clipboard"]);
+    assert_eq!(note(changed)["letRing"], true);
+    let bar2 = json!({"measure":changed["score"]["measures"][1]["measure"],"number":2});
+    let bar3 = json!({"measure":changed["score"]["measures"][2]["measure"],"number":3});
+    assert!(bar2["measure"].is_string() && bar3["measure"].is_string());
+    let bars = json!({"do":"bars","command":"paste","from":bar2,"to":bar2,
+        "clipboard":page["clipboard"]["token"]});
+    let beats = json!({"do":"beats","passage":{"command":"paste",
+        "clipboard":captured["beatClipboard"]["token"],"replace":false,
+        "at":{"part":changed["score"]["parts"][0]["part"],"staff":changed["staff"],
+            "voice":1,"bar":bar3,"onset":"0"}
+    }});
+    for (operation, action, reason) in [
+        (5, bars.clone(), "clipboardTuningChanged"),
+        (6, beats.clone(), "beatInstrumentMismatch"),
+    ] {
+        let refused = send(&mut host, changed, operation, action);
+        assert_eq!(refused["reply"]["result"], "refused");
+        assert_eq!(refused["reply"]["refusal"]["reason"], reason);
+        assert_eq!(refused["page"], *changed);
+    }
+    let undone = send(&mut host, changed, 7, json!({"do":"undo"}));
+    let undone = accepted(&undone);
+    assert_eq!(instrument(undone)["capo"], 0);
+    assert_eq!(undone["clipboard"], page["clipboard"]);
+    let after_bar = send(&mut host, undone, 8, bars);
+    let after_beat = send(&mut host, accepted(&after_bar), 9, beats);
+    let final_page = accepted(&after_beat);
+    assert_eq!(after_beat["beatClipboard"], captured["beatClipboard"]);
+    assert_eq!(final_page["clipboard"], page["clipboard"]);
+    let mut ids = std::collections::HashSet::from([id.as_str().unwrap()]);
+    for bar in [1, 2] {
+        let cell =
+            &final_page["score"]["parts"][0]["staves"][0]["bars"][bar]["voices"][0]["cells"][0];
+        let notes = cell["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        let pasted = &notes[0];
+        assert_eq!(cell["onset"], "0");
+        assert_eq!(pasted["stop"], json!({"string":1,"fret":0}));
+        assert_eq!(pasted["midi"], 64);
+        assert_eq!(pasted["letRing"], true);
+        assert!(
+            ids.insert(pasted["note"].as_str().unwrap()),
+            "duplicate note at bar {}",
+            bar + 1
+        );
+    }
 }
 
 #[cfg(unix)]

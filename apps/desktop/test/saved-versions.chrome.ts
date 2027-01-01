@@ -159,6 +159,50 @@ async function compare(window: Window, before: string, after: string) {
   return { result, request: response.request().postDataJSON() };
 }
 
+test("the saved comparison explains a Palm mute change with readable small text", async () => {
+  const window = await desk.open();
+  try {
+    await window.change("3");
+    const first = await save(window);
+    await focusScore(window);
+    const muted = await send(window, "submit", undefined, () => button(window, "Palm mute").click());
+    const { ok: reply } = (await muted.json()) as { ok?: { page: Page } };
+    expect(reply?.page.score.parts[0]?.staves[0]?.bars[0]?.voices[0]?.cells[0]).toMatchObject({
+      kind: "notes",
+      notes: [{ palmMute: true }],
+    });
+    const technique = await save(window);
+    await refret(window, "3", "5");
+    const pitch = await save(window);
+    await openSavedVersions(window);
+    await compare(window, first.version, technique.version);
+    const explanation = panel(window).getByText("Outside the displayed detail", { exact: true });
+    expect(await explanation.isVisible()).toBe(true);
+    const style = await explanation.evaluate((element) => {
+      const row = element.closest('th[scope="row"]');
+      if (!row) throw new Error("Missing comparison row heading.");
+      const text = getComputedStyle(element);
+      return { ink: text.color, paper: getComputedStyle(row).backgroundColor, size: Number.parseFloat(text.fontSize) };
+    });
+    expect(style.size).toBeGreaterThan(0);
+    const luminance = (color: string) => {
+      const rgb = color.match(/^rgb\((\d+), (\d+), (\d+)\)$/u);
+      if (!rgb) throw new Error(`Expected an opaque computed color, got ${color}`);
+      const red = Number(rgb[1]) / 255;
+      const green = Number(rgb[2]) / 255;
+      const blue = Number(rgb[3]) / 255;
+      const linear = (value: number) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
+    };
+    const colors = [luminance(style.ink), luminance(style.paper)];
+    expect.soft((Math.max(...colors) + 0.05) / (Math.min(...colors) + 0.05)).toBeGreaterThanOrEqual(4.5);
+    await compare(window, technique.version, pitch.version);
+    expect(await explanation.count()).toBe(0);
+  } finally {
+    await window.page.close();
+  }
+});
+
 test("freshly reopened Saves compare the historical guitar note and preserve dirty authoring", async () => {
   let window = await desk.open({ width: 1280, height: 800 });
   try {

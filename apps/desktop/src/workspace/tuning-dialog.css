@@ -236,6 +236,7 @@
 }
 
 .tuning-dialog .tuning-segments button:where([aria-pressed="true"]) {
+  --control-focus: var(--accent-ink);
   background: var(--accent);
   color: var(--accent-ink);
 }
@@ -341,6 +342,7 @@
 }
 
 .tuning-dialog .song-information-actions .tuning-primary {
+  --control-focus: var(--accent-ink);
   background: var(--accent);
   color: var(--accent-ink);
 }
