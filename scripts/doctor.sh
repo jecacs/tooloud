@@ -27,10 +27,10 @@ report_command() {
 }
 
 report_package() {
-    local package_name=$1 package_version
+    local package_name=$1 success_label=${2:-$1} package_version
     if command -v pkg-config >/dev/null 2>&1 &&
         package_version=$(pkg-config --modversion "$package_name" 2>/dev/null); then
-        printf 'OK %s %s\n' "$package_name" "$package_version"
+        printf 'OK %s %s\n' "$success_label" "$package_version"
     else
         printf 'MISSING %s development files (pkg-config)\n' "$package_name"
     fi
@@ -59,8 +59,11 @@ printf '\nOptional desktop tools\n'
 for tool in node npm; do
     report_command optional "$tool"
 done
+report_package sqlite3 'SQLite development metadata (pkg-config)'
 case "$platform" in
     Linux)
+        report_command optional /usr/bin/node
+        report_command optional /usr/bin/prlimit
         report_package webkit2gtk-4.1
         report_package gtk+-3.0
         ;;

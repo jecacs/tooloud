@@ -523,6 +523,8 @@ Follow the [IDE MCP preference](../AGENTS.md#ide-mcp) for project work. The Linu
 
 Run `./scripts/doctor.sh` to inspect available tools and compare optional research HEADs. It checks versions and presence, without certifying a build or a clean checkout. Run `./scripts/check.sh` for the common development check. With a fresh rustup installation, provision the pinned tools first using `rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy`. For an optimized test run use `cargo test --workspace --locked --offline --release`.
 
+With the desktop dependencies and standalone lockfiles provisioned, run `./scripts/check-all.sh` for the common workspace, desktop, project storage and capture in one offline command. Add `--chrome` for the full mounted suite and `--native` for the Tauri build and host tests with system WebView development files. The [desktop checks](../apps/desktop/README.md#check-it) list their prerequisites and the separate native interaction checks. Record the platform and any skipped qualification work.
+
 | Area | Setup and next check |
 |---|---|
 | macOS arm64 (primary) | Install Apple developer tools and the pinned Rust components. Run the common checks and release tests on Apple Silicon. When native targets exist, build the matching helper and desktop, bundle and sign nested binaries, verify plugin loading and editor focus after installation, and repeat capture and export on CoreAudio. The existing graph probe uses Linux linker flags and needs a separate Mac build. |

@@ -82,4 +82,6 @@ For changes in `apps/`, `packages/` or `tests/renderer-comparison/` also run the
 npm run test:chrome
 ```
 
+Run `./scripts/check-all.sh` for the common and desktop checks plus the standalone project storage and capture suites. Add `--chrome` for the full mounted browser suite and `--native` for the Tauri build and Rust host tests on a host with native WebView development files. The flags can be combined. Follow the [desktop guide](apps/desktop/README.md#check-it) for native window interaction and separate qualification.
+
 Use the [pinned Rust toolchain](rust-toolchain.toml) and a native linker. Keep IDE settings and `../librecompose-refs/` outside the build. The doctor reports which tools it finds. Verify linking by building. The [setup notes](docs/development.md#setup-and-evidence) distinguish optional native tools from requirements for the Rust core.

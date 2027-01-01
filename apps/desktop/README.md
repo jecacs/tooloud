@@ -16,6 +16,8 @@ cargo fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 Both session builds and the native application link against system SQLite. Install its headers and library for development. The native window also needs the system web view.
 
+Run `./scripts/doctor.sh` from the repository root to check SQLite development metadata and desktop tools. On Linux it also checks the fixed executables used by import. `/usr/bin/prlimit` runs the bounded parser and `/usr/bin/node` runs the Guitar Pro reader. Node on PATH is used separately by the frontend build.
+
 | System | Prerequisite |
 |---|---|
 | macOS | `xcode-select --install` |
@@ -37,6 +39,35 @@ The same window works in a browser. Then no web view of the system is needed. Ru
 `npm run tauri build -- --no-bundle` in `apps/desktop` makes a program that needs no server. It is `apps/desktop/src-tauri/target/release/too-loud`.
 
 If the window stays blank on X11 with an NVIDIA card, start it with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. The fault is [in the web view](https://v2.tauri.app/develop/debug/linux-graphics/). Wayland does not need this.
+
+### Move a local Linux build
+
+From the repository root, stage a no-bundle executable and its matching worker into a new directory. Select both from the same source revision, target and release profile.
+
+```sh
+./scripts/stage-import-runtime.sh \
+  apps/desktop/src-tauri/target/release/too-loud \
+  apps/desktop/session/target/release/import-worker \
+  "$PWD/too-loud-local"
+"$PWD/too-loud-local/too-loud"
+```
+
+The directory can move as a unit. Its `import-runtime` subdirectory contains the worker, the GP adapter, the pinned alphaTab core module and the upstream license files. Keep those files beside the application even when starting it from a different working directory. The script can also stage a matching `session-stdio` for headless development checks. The local copies use the [same alphaTab terms and source](../../THIRD-PARTY-NOTICES.md#desktop).
+
+For a custom target directory, build both executables there and give the staging script their actual paths. The example uses a provisioned system WebView and a separate output directory.
+
+```sh
+build_dir="$PWD/local-target"
+npm run build
+cargo build --manifest-path apps/desktop/session/Cargo.toml \
+  --target-dir "$build_dir" --locked --offline --release --bin import-worker
+cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml \
+  --target-dir "$build_dir" --locked --offline --release --bin too-loud
+./scripts/stage-import-runtime.sh "$build_dir/release/too-loud" \
+  "$build_dir/release/import-worker" "$PWD/too-loud-custom"
+```
+
+The window uses the system WebKitGTK and SQLite libraries. The worker needs `/usr/bin/prlimit`, and GP import also needs `/usr/bin/node`. If the GP reader or its module is missing, the GP import reports the unavailable reader and MusicXML continues through the Rust parser. A missing worker prevents both imports. The ordinary development commands use the default checkout target paths. Bundling, signing, installation and native Apple Silicon qualification have separate checks.
 
 ## Work with several scores
 
@@ -423,7 +454,7 @@ Try the [GP7 transition exercises](../../docs/compatibility/gp-transitions.md) t
 
 Supported [imported guitar ties](../../docs/compatibility/tie-import.md) in MusicXML, MXL and explicit GP7 or GP8 open on their original strings. Select the corresponding staff head or TAB fret. Tied tones share a sustained attack, and the other chord members keep their own attacks. Use the existing Tie control, Undo and Save.
 
-Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the installed alphaTab package in the development checkout. MusicXML and MXL parsing uses Rust. See [current import coverage](../../docs/compatibility/sprint1-score-workflows.md#import-coverage) for the supported [guitar profiles](../../docs/compatibility/gp-track-source.md) and the [S3 checks](../../docs/compatibility/s3-import.md) for the original scope.
+Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the pinned alphaTab reader module, available in the checkout or a [staged local runtime](#move-a-local-linux-build). MusicXML and MXL parsing uses Rust. See [current import coverage](../../docs/compatibility/sprint1-score-workflows.md#import-coverage) for the supported [guitar profiles](../../docs/compatibility/gp-track-source.md) and the [S3 checks](../../docs/compatibility/s3-import.md) for the original scope.
 
 A [standard six-string score with an Overdrive preset](../../docs/compatibility/import-modern.md#standard-guitar-with-overdrive) can now reach **Open imported score** on Linux. Read the review before opening the imported score. The notes keep their strings and frets. Preview uses the editor’s own sound. The source amp and effects do not carry over.
 
@@ -539,12 +570,16 @@ When a string cannot play a pitch, the window lists the strings that can. `↑` 
 
 | Command, from the root | What it covers | Needs |
 |---|---|---|
-| `./scripts/check-desktop.sh` | [WebView driver lifecycle tests with stand-ins](src-tauri/linux/webview.test.mjs), Rust session checks, TypeScript checks and tests against the real session, the build, notices and desktop permissions | `npm ci` |
+| `./scripts/check-all.sh` | Common workspace, desktop session and frontend, standalone project storage and standalone capture | Installed desktop dependencies and locked Cargo packages |
+| `./scripts/check-all.sh --chrome --native` | Also runs the full mounted Chrome suite, builds the Tauri host and runs its Rust tests | Installed Google Chrome and system WebView development files |
+| `./scripts/check-desktop.sh` | [WebView driver lifecycle tests with stand-ins](src-tauri/linux/webview.test.mjs), Rust session checks, TypeScript checks and tests against the real session, the build, notices and desktop permissions | Installed npm packages and SQLite development files |
 | `npm run test:chrome` | The window and the drawings in a real browser | Google Chrome |
 | `npm run build && node apps/desktop/test/cost.ts` | Time from a key to the new drawing | Google Chrome |
 | `cargo run --release --locked --manifest-path apps/desktop/session/Cargo.toml --example cost` | Time inside of the Rust session | |
 
 [The core checks](../../scripts/check.sh) stay as they were. They need neither Node nor a network.
+
+Choose either qualification flag independently. The offline checks use previously provisioned dependencies and run the normal test selections. The [capture guide](../../crates/capture/README.md#verification) and [storage evidence](../../docs/compatibility/song-storage.md) describe additional qualification. The Tauri flag exercises the native build and host tests. Use the commands below for native window interaction.
 
 For a first-bar comparison of both candidates through the editor, run `node tests/renderer-comparison/edit.ts /tmp/too-loud-edit` from the repository root. See the [renderer experiment](../../tests/renderer-comparison/README.md).
 

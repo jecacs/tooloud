@@ -389,17 +389,27 @@ In such a line it also replaces the private method `_placeAttribution(skyline)` 
 | `allStaves` of a system, `barRenderers` and `_placeAttribution` of a staff | Where the credit stands above such a line | No |
 | `ScoreRenderer.canvas`, `measureText`, `fillText` | Used for the [numbers that share a string](../../packages/notation-adapter/src/rows.ts) | Yes |
 
-**The version stays pinned to 1.9.0** in the package and in the lockfile. An update could end this without any error. If the first method gets another name, alphaTab squeezes dense bars again and says so in the console at most. If the second one does, the credit leaves the window. That is why these tests come before every update.
+**The version stays pinned to 1.9.0** in the package and in the lockfile. Run the combined checks on a candidate upgrade before accepting it. The unit tests check behavior such as upper ledger room. Mounted cases also check the ink, positions and linked interactions that depend on alphaTab.
 
 ```sh
-npm test -- packages/notation-adapter
-npm run test:chrome
+./scripts/check-all.sh --chrome
 node tests/renderer-comparison/compare.ts /tmp/renderer-comparison
 ```
 
-Each of these names was taken away once, as an update might do. The tests of the adapter alone notice it every time: one fails without `_placeAttribution`, two without `x`, and at least eight without any other name.
+| Behavior | Internal hooks and upgrade evidence |
+|---|---|
+| Wide bars, credit and far ledger lines | The page fitting and attribution hooks above control the visible bars and credit. The [adapter unit suite](../../packages/notation-adapter/test/alphatab.test.ts), [dense-bar tests](../../apps/desktop/test/dense.chrome.ts) and [ledger tests](../../apps/desktop/test/ledger.chrome.ts) also check the room and linked hit positions. |
+| Room for bends, repeat counts and beat text | The [spacing adapter](../../packages/notation-adapter/src/spacing.ts) wraps `createEmptyStaffSystem` and `measureBars` to change `postSpringWidth` before `layoutingInfo.finish()`. Check [bend ink](../../packages/notation-adapter/test/bend.chrome.ts), [repeat counts](../../packages/notation-adapter/test/repeats.chrome.ts) and [adjacent beat text](../../apps/desktop/test/import-annotations.chrome.ts). The beat-text check runs in the mounted desktop suite. |
+| Ending brackets | The [repeat adapter](../../packages/notation-adapter/src/repeat-ink.ts) selects the ending effect band by `effectId` and sets `_openLine`. The [repeat tests](../../packages/notation-adapter/test/repeats.chrome.ts) verify the continuity of the ending ink across layouts. |
+| Technique heads and stems | The [technique wrapper](../../packages/notation-adapter/src/technique-heads.ts) uses `createEmptyStaffSystem` and `staff._factory` to decorate the native score body. The note glyph hooks shape the heads and preserve stem junctions. The [mounted technique suite](../../packages/notation-adapter/test/fretted-techniques.chrome.ts) checks separations, legibility and linked hits. |
+| Accidental signs and noteheads | The same staff factory reaches `accidentalHelper.applyAccidental` before glyph measurement. The score body's `createBeatGlyphs` and measured `preNotes` are used to separate same-position conflicts. The native `_createAccidentalGlyph` path and actual `staff.barRenderers` order determine whether a tied continuation needs its sign on a new system. Check the [accidental tests](../../packages/notation-adapter/test/accidentals.test.ts), the [painted drawing tests](../../packages/notation-adapter/test/drawing.chrome.ts) and the [staff accidental compatibility notes](staff-accidentals.md). |
 
-The [staff accidental adapter](staff-accidentals.md) also uses the private `createEmptyStaffSystem` and `staff._factory` hooks to reach the score body's `accidentalHelper.applyAccidental` before glyph measurement. Run the [cross-voice accidental regression](../../packages/notation-adapter/test/accidentals.test.ts) and [painted drawing checks](../../packages/notation-adapter/test/drawing.chrome.ts) when upgrading the renderer.
+AlphaTab also reads Guitar Pro through the [headless reader](../../apps/desktop/import/read-gp.mjs). On Linux, run these checks with the worker and pinned npm package available. The GP5 adapter hooks `readNote` and `readVoice` to check binary voice slots and tie markers before alphaTab links the score.
+
+```sh
+cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline \
+  --test import_gp --test import_legacy --test import_qualification
+```
 
 ### What holds it
 

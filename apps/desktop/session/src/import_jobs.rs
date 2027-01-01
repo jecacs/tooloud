@@ -3,6 +3,7 @@
 #[cfg(target_os = "linux")]
 mod linux;
 
+#[cfg(all(test, target_os = "linux"))]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
@@ -98,14 +99,9 @@ impl Worker {
             .expect("the import queue contains no parser code");
         if !queue.supervising {
             let shared = Arc::clone(&self.queue);
-            let executable = worker_path();
             let thread = thread::Builder::new()
                 .name("score-import".to_owned())
-                .spawn(move || {
-                    supervise(&shared, |source, cancelled| {
-                        parse(&executable, source, cancelled)
-                    })
-                })
+                .spawn(move || supervise(&shared, parse_job))
                 .map_err(|_| unavailable())?;
             self.thread = Some(thread);
             queue.supervising = true;
@@ -197,41 +193,40 @@ impl Drop for SupervisorExit<'_> {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
 fn worker_path() -> PathBuf {
-    let profile = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(profile)
-        .join("import-worker")
+    crate::import_runtime::worker().expect("build the import worker beside the test output")
 }
 
+fn parse_job(source: &SourceUpload, cancelled: &AtomicBool) -> Completion {
+    #[cfg(target_os = "linux")]
+    {
+        let executable = crate::import_runtime::worker().map_err(|_| unavailable())?;
+        parse(&executable, source, cancelled)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (source, cancelled);
+        Err(unavailable())
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn parse(
     executable: &std::path::Path,
     source: &SourceUpload,
     cancelled: &AtomicBool,
 ) -> Completion {
-    #[cfg(target_os = "linux")]
-    {
-        use std::time::Duration;
+    use std::time::Duration;
 
-        let response = linux::parse(executable, source, cancelled, Duration::from_secs(10))?;
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(cancelled_error());
-        }
-        // The format-specific reader identifies the format and version. The
-        // supervisor independently binds the report to this upload's bytes.
-        let expected = Source::new(SourceFormat::MusicXml, &source.name, &source.bytes);
-        decode_upload(&response, &expected, Some(&source.bytes))
+    let response = linux::parse(executable, source, cancelled, Duration::from_secs(10))?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(cancelled_error());
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (executable, source, cancelled);
-        Err(unavailable())
-    }
+    // The format-specific reader identifies the format and version. The
+    // supervisor independently binds the report to this upload's bytes.
+    let expected = Source::new(SourceFormat::MusicXml, &source.name, &source.bytes);
+    decode_upload(&response, &expected, Some(&source.bytes))
 }
 
 #[cfg(all(test, target_os = "linux"))]

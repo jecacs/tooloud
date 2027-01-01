@@ -17,7 +17,6 @@ pub(super) mod transitions;
 pub(super) mod vibrato;
 
 use std::io::{Cursor, Read, Write};
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 use librecompose_project_core::{Alteration, SpelledPitch, Step};
@@ -1081,10 +1080,21 @@ fn alpha_tab(
     bytes: &[u8],
     evidence: Option<&'static str>,
 ) -> Result<Vec<projection::Score>, Issue> {
-    let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../import/read-gp.mjs");
-    let mut child = Command::new("/usr/bin/node")
+    let unavailable = |_| {
+        problem(
+            "gpUnavailable",
+            "The pinned GP reader requires its adapter, alphaTab core module and /usr/bin/node.",
+        )
+    };
+    let reader = crate::import_runtime::reader().map_err(unavailable)?;
+    let mut command = Command::new("/usr/bin/node");
+    command
         .args(["--jitless", "--max-old-space-size=128"])
-        .arg(adapter)
+        .arg(reader.script);
+    if reader.staged {
+        command.arg("--staged");
+    }
+    let mut child = command
         .arg(mode)
         .args(evidence)
         .env_clear()
@@ -1092,12 +1102,7 @@ fn alpha_tab(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| {
-            problem(
-                "gpUnavailable",
-                "The pinned GP reader requires the local desktop adapter and /usr/bin/node.",
-            )
-        })?;
+        .map_err(unavailable)?;
     let response = (|| {
         let mut input = child
             .stdin

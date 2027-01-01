@@ -132,7 +132,7 @@ The original request log retained only the fresh context, where it observed four
 - It centres TAB numbers itself, because their reported boxes are flush left.
 - It reads the shift of heads in a second voice from the painted SVG.
 - It pads short windows of a long score to 11 bars, so that the credit appears there too.
-- It gives a dense bar more room than the page has, by replacing the private method `_scaleToWidth`. Above such a bar it replaces `_placeAttribution` too, so that the credit stays in the width of the page. The S2 evidence lists [every name that it takes from inside alphaTab](../../docs/compatibility/s2-desktop-editor.md#what-the-adapter-takes-from-inside-alphatab) and what an update could break.
+- It gives a dense bar more room than the page has by replacing `_scaleToWidth`. Above such a bar it replaces `_placeAttribution` so the credit stays within the page. The [S2 hook inventory](../../docs/compatibility/s2-desktop-editor.md#what-the-adapter-takes-from-inside-alphatab) lists affected behaviors and their checks.
 - It measures and prints the numbers of notes that share a string itself, on the canvas of alphaTab, so that they stand side by side.
 
 **Verovio** needed an adapter of its own, [`verovio.ts`](verovio.ts):
@@ -172,7 +172,7 @@ Keep alphaTab 1.9.0 behind the adapter. It draws 16 bars in about 9 ms against 3
 
 The weak points:
 
-- The adapter leans on alphaTab's internals, among them two private methods. Pin the version, and run this comparison, the adapter tests and the browser tests before every update.
+- The adapter uses alphaTab internals. Keep the version pinned and run this comparison and the [combined upgrade checks](../../docs/compatibility/s2-desktop-editor.md#what-the-adapter-takes-from-inside-alphatab) before every update.
 - The credit is mandatory. Whether it is acceptable in the finished product is decision D-03. If it is not, Verovio is the alternative, with the LGPL question and the missing rules above.
 - Fret and bar numbers depend on a system font until we ship one.
 - Printing relies on the browser to break pages.

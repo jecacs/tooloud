@@ -1,7 +1,11 @@
 // Bounded Rust worker adapter for the pinned alphaTab core. The Rust worker
 // identifies the format and supplies a GP5 stream or one checked GPIF
 // payload in a canonical filesystem or stored ZIP. The adapter opens no paths.
-import { Environment, io, meta, model, Settings } from "@coderline/alphatab/core";
+const argumentsForReader = process.argv.slice(2);
+const staged = argumentsForReader[0] === "--staged";
+const [mode, evidence] = staged ? argumentsForReader.slice(1) : argumentsForReader;
+const core = staged ? "./alphaTab.core.mjs" : "../../../node_modules/@coderline/alphatab/dist/alphaTab.core.mjs";
+const { Environment, io, meta, model, Settings } = await import(new URL(core, import.meta.url).href);
 
 const MAX_INPUT = 16 * 1024 * 1024 + 1024;
 const MAX_OUTPUT = 16 * 1024 * 1024;
@@ -1087,8 +1091,7 @@ function checkVibratoOwner(owner, seen) {
 
 let response;
 try {
-  const mode = process.argv[2];
-  const tracks = project(readScore(await sourceBytes(), mode), mode, process.argv[3]);
+  const tracks = project(readScore(await sourceBytes(), mode), mode, evidence);
   const encoded = JSON.stringify(tracks.length === 1 ? { score: tracks[0] } : { tracks });
   insist(Buffer.byteLength(encoded) <= MAX_OUTPUT, "The GP projection exceeds its response limit.");
   response = encoded;
