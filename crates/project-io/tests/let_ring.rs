@@ -141,7 +141,12 @@ fn let_ring_edit_preserves_note_identity_history_and_saved_versions() {
     writer.close_clean().unwrap();
 
     let child = Process::new(std::env::current_exe().unwrap())
-        .args(["--exact", "reopen_let_ring_child", "--ignored"])
+        .args([
+            "--exact",
+            "reopen_let_ring_child",
+            "--ignored",
+            "--nocapture",
+        ])
         .env("TOOLOUD_LET_RING_PROJECT", directory.path())
         .env("TOOLOUD_LET_RING_EDIT", String::from_utf8(bytes).unwrap())
         .env(
@@ -155,6 +160,13 @@ fn let_ring_edit_preserves_note_identity_history_and_saved_versions() {
         "{}\n{}",
         String::from_utf8_lossy(&child.stdout),
         String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&child.stdout)
+            .lines()
+            .any(|line| line == "fresh-let-ring-receipt-verified"),
+        "fresh-process verification did not run: {}",
+        String::from_utf8_lossy(&child.stdout)
     );
 }
 
@@ -196,6 +208,7 @@ fn reopen_let_ring_child() {
         Err(Error::UnknownOutcome)
     ));
     assert_eq!(writer.history(), (0, 0));
+    println!("fresh-let-ring-receipt-verified");
 }
 
 #[test]

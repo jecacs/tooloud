@@ -13,12 +13,16 @@ pub enum Error {
     Limit(&'static str),
     /// An unknown on-disk format.
     Format,
+    /// The project directory has only an incomplete initialization footprint.
+    IncompleteProject,
     /// Another process or path alias holds the project writer lock.
     Busy,
     /// The directory, lock, database or confirmed generation changed.
     Drift,
     /// A commit or durability barrier failed. Reopen to reconcile.
     Uncertain(Box<Error>),
+    /// The attached writer cannot confirm durable state it already relies on.
+    UnconfirmedState(Box<Error>),
     /// The writer cannot accept actions until it is reopened.
     Fenced,
     /// The writer session has closed.
@@ -70,9 +74,14 @@ impl fmt::Display for Error {
             Self::Unsupported(reason) => write!(out, "unsupported project content: {reason}"),
             Self::Limit(reason) => write!(out, "project format limit exceeded: {reason}"),
             Self::Format => out.write_str("unknown project format"),
+            Self::IncompleteProject => out.write_str("project initialization is incomplete"),
             Self::Busy => out.write_str("another writer holds the project"),
             Self::Drift => out.write_str("project writer identity or generation changed"),
             Self::Uncertain(cause) => write!(out, "durable outcome is uncertain: {cause}"),
+            Self::UnconfirmedState(cause) => write!(
+                out,
+                "attached project state could not be confirmed: {cause}"
+            ),
             Self::Fenced => out.write_str("writer is fenced; reconcile by reopening"),
             Self::Closed => out.write_str("project writer closed"),
             Self::NeedsRecovery => out.write_str("project has pending recoverable work"),

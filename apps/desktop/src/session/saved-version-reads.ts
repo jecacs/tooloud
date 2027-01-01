@@ -299,6 +299,10 @@ const RETIRED = { kind: "retired" } as const;
 const FAILED = "Saved history could not be read.";
 export const SAVED_HISTORY_TIMEOUT = "Saved history could not be read in time.";
 const TIMED_OUT = { kind: "error", message: SAVED_HISTORY_TIMEOUT } as const;
+const COMPARISON_LIMIT_MESSAGES = new Set([
+  "These Saves exceed the 2 MiB combined stored snapshot limit for comparison.",
+  "The comparison detail exceeds the 64 KiB local reply limit.",
+]);
 const READ_ERRORS: Readonly<Record<string, string>> = {
   badSavedVersion: "The Save selection or continuation is invalid.",
   unknownSavedVersion: "The requested Save is unavailable in this project.",
@@ -313,6 +317,13 @@ const READ_ERRORS: Readonly<Record<string, string>> = {
 
 function readError(error: unknown): ReadResult {
   const reason = error instanceof CallError ? error.reason : "";
+  if (
+    error instanceof CallError &&
+    reason === "savedComparisonTooLarge" &&
+    COMPARISON_LIMIT_MESSAGES.has(error.message)
+  ) {
+    return { kind: "error", message: error.message };
+  }
   const message = Object.hasOwn(READ_ERRORS, reason) ? (READ_ERRORS[reason] ?? FAILED) : FAILED;
   return reason === "staleSavedHead" || reason === "staleRevision" || reason === "closedSession"
     ? { kind: "error", message, invalidate: true }

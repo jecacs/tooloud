@@ -286,7 +286,7 @@ struct Session {
     names: Names,
     last_operation: Option<String>,
     /// Live receipts survive adoption, so retries never reapply scratch edits.
-    accepted: HashMap<OperationId, Accepted<Receipt>>,
+    accepted: HashMap<OperationId, Accepted<project::EditAcceptance>>,
     clipboard: Option<Clipboard>,
     copies: HashMap<OperationId, Accepted<Reply>>,
     project_operations: HashMap<OperationId, ProjectOperation>,
@@ -427,7 +427,10 @@ impl Session {
             return Ok((reply, None));
         }
         let receipt = match self.accepted.get(&operation) {
-            Some(accepted) if accepted.intent == intent => accepted.result.clone(),
+            Some(accepted) if accepted.intent == intent => {
+                self.editor.confirm_editor_replay(&accepted.result)?;
+                accepted.result.receipt.clone()
+            }
             Some(_) => return Ok((conflicting_edit(operation), None)),
             None if self.project_operations.contains_key(&operation) => {
                 return Ok((conflicting_edit(operation), None));
@@ -481,10 +484,10 @@ impl Session {
                     let result = if retuning {
                         retune::submit(&mut self.editor, request.clone())
                     } else {
-                        self.editor.submit(request.clone())
+                        self.editor.submit_with_replay(request.clone())
                     };
-                    let receipt = match result {
-                        Ok(Some(receipt)) => receipt,
+                    let accepted = match result {
+                        Ok(Some(accepted)) => accepted,
                         Ok(None) => {
                             return Err(CallError::new(
                                 "operationResultUnavailable",
@@ -675,6 +678,17 @@ impl Session {
                         {
                             return Ok((conflicting_edit(operation), None));
                         }
+                        Err(librecompose_project_io::Error::Limit("record bytes")) => {
+                            self.editor.ensure_available()?;
+                            let refusal = refuse(
+                                "scoreStorageLimit",
+                                format!(
+                                    "This edit would exceed the {} local project snapshot limit. Remove some score content first.",
+                                    project::SNAPSHOT_LIMIT
+                                ),
+                            );
+                            return Ok((Reply::Refused { refusal }, None));
+                        }
                         Err(error) => return Err(self.editor.write_error(error)),
                     };
                     if self.revision() != current {
@@ -683,11 +697,12 @@ impl Session {
                             clipboard.publish(&mut self.clipboard, beat_clipboard);
                         }
                     }
+                    let receipt = accepted.receipt.clone();
                     self.accepted.insert(
                         operation,
                         Accepted {
                             intent: intent.clone(),
-                            result: receipt.clone(),
+                            result: accepted,
                             source: wish.source(),
                         },
                     );

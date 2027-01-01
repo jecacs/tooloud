@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 
 use super::{
     Managed, ProjectOperation, ProjectResult, conflicting_operation, history, parse_slot,
-    recovery_pending, uncertain,
+    recovery_pending,
 };
 use crate::{
     CallError, Change, Host, Names, PageRequest, Reply, Session, Source, Wish, check_revision,
@@ -167,9 +167,9 @@ impl Host {
             .managed_mut()
             .expect("addressed managed document");
         {
-            let (saved, _) = project
+            let saved = project
                 .writer
-                .review_pair(head, source, head, history::MAX_COMBINED_SNAPSHOT_BYTES)
+                .restore_source(head, source)
                 .map_err(|error| project.restore_read_error(error))?;
             prepare_restored_page(&saved.project, &call.session, &mut wish)?;
         }
@@ -228,19 +228,18 @@ fn prepare_restored_page(
 
 impl Managed {
     fn confirm_restore_receipt(&mut self, accepted: &AcceptedRestore) -> Result<(), CallError> {
-        match self.writer.lookup(&accepted.request) {
-            Ok(Some(receipt)) if receipt == accepted.receipt => Ok(()),
-            _ => {
-                self.uncertain = true;
-                Err(uncertain())
-            }
-        }
+        let confirmed = matches!(
+            self.writer.lookup(&accepted.request),
+            Ok(Some(receipt)) if receipt == accepted.receipt
+        );
+        self.require_confirmed_receipt(confirmed)
     }
 
     fn restore_read_error(&mut self, error: Error) -> CallError {
         match error {
             Error::Drift
             | Error::Uncertain(_)
+            | Error::UnconfirmedState(_)
             | Error::Fenced
             | Error::Io(_)
             | Error::Invalid("project file must be a regular, singly linked, owned file") => {

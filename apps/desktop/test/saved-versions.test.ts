@@ -440,6 +440,24 @@ describe("one history read per window", () => {
     respond(cases.length + 1, null);
     await expect(malformed).resolves.toMatchObject({ kind: "error" });
   });
+
+  it("distinguishes known comparison limits and keeps other diagnostics private", async () => {
+    const { reads, fail } = controlledPort();
+    const signal = new AbortController().signal;
+    const input = "These Saves exceed the 2 MiB combined stored snapshot limit for comparison.";
+    const reply = "The comparison detail exceeds the 64 KiB local reply limit.";
+    const fallback = "These Saves exceed the local score comparison limit.";
+    const cases = [
+      [input, input],
+      [reply, reply],
+      [`${input} extra`, fallback],
+    ] as const;
+    for (const [index, [detail, message]] of cases.entries()) {
+      const reading = reads.read(compare, signal, () => true);
+      fail(index, new CallError("savedComparisonTooLarge", detail));
+      await expect(reading).resolves.toEqual({ kind: "error", message });
+    }
+  });
 });
 
 async function evictedHistory() {

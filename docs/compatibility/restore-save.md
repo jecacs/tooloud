@@ -4,7 +4,7 @@ Open a managed score and choose **Project library → Saved versions**. Choose a
 
 The confirmation names the project and Save. Restore replaces the working score, including unsaved edits. Cancel or Escape keeps the working score and its history. When Restore changes the score, Undo returns to the previous working content in one step and Redo reapplies the change. Restoring identical content keeps both stacks and the editing position. Existing Saves stay in the library. Press **Save project** separately to record the restored content as a new Save.
 
-Stop MIDI preview and finish open input, drag, import, or project decisions before restoring. The chosen Save and the latest Save are checked together. If the latest Save changes while you decide, open Saved versions again and select the source from the refreshed list.
+Stop MIDI preview and finish open input, drag, import, or project decisions before restoring. Restore checks the chosen Save against the current saved head. If the latest Save changes while you decide, open Saved versions again and select the source from the refreshed list.
 
 ## Check a pending result
 
@@ -14,7 +14,7 @@ Storage uncertainty offers **Leave for recovery**. If the named score or connect
 
 ## Supported projects
 
-Restore is available for a managed desktop score with no registered original recordings or audio tracks. The selected Save and the latest Save together must fit within a 1 MiB stored snapshot budget. If you select the latest Save itself, the [size check](../../crates/project-io/src/writer.rs) counts that snapshot twice. Restore uses the existing project file format and the same writer and working history as Save and Undo. A result check after Undo can return the original receipt alongside the newer working score. The desktop keeps that newer score and its history.
+Restore is available for a managed desktop score with no registered original recordings or audio tracks. The [writer](../../crates/project-io/src/writer.rs) validates the selected Save within the same 8 MiB per-snapshot limit used by Save. The separate comparison input and reply limits do not restrict Restore. Restore uses the existing project file format and the same writer and working history as Save and Undo. A result check after Undo can return the original receipt alongside the newer working score. The desktop keeps that newer score and its history.
 
 ## Qualification
 

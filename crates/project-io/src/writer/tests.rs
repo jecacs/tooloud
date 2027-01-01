@@ -620,6 +620,189 @@ fn generation_drift_and_replaced_lock_and_database_fail_closed() {
 }
 
 #[test]
+fn restore_checks_the_source_snapshot_independently_of_the_current_head() {
+    let directory = TempProject::new().unwrap();
+    let music = repeat_basis(&Fixture::shared(120).project);
+    let mut writer = Writer::create(directory.path(), music.clone(), &[]).unwrap();
+    let source = fixture::save(&mut writer, 1);
+    let head = fixture::save(&mut writer, 2);
+    let generation = writer.generation();
+    assert_eq!(writer.restore_source(head, source).unwrap().project, music);
+
+    let outside = Connection::open(directory.path().join(DATABASE)).unwrap();
+    outside
+        .execute(
+            "UPDATE versions SET payload=zeroblob(?1) WHERE generation=?2",
+            rusqlite::params![8_388_609, source.generation],
+        )
+        .unwrap();
+    assert!(matches!(
+        writer.restore_source(head, source),
+        Err(Error::Limit("saved snapshot bytes"))
+    ));
+    assert_eq!(writer.restore_source(head, head).unwrap().project, music);
+    assert_eq!(writer.generation(), generation);
+    assert_eq!(writer.current_version(), Some(head));
+    assert_eq!(writer.history(), (0, 0));
+}
+
+#[test]
+fn an_empty_database_with_sidecars_is_not_an_initialization_footprint() {
+    use crate::directory::Directory;
+
+    let project = TempProject::new().unwrap();
+    let path = project.path();
+    std::fs::write(path.join(".project.lock"), []).unwrap();
+    std::fs::write(path.join(DATABASE), []).unwrap();
+    let directory = Directory::acquire(path, false).unwrap();
+    assert!(matches!(
+        directory.check_database(None),
+        Err(Error::IncompleteProject)
+    ));
+    for name in [
+        "project.sqlite3-wal",
+        "project.sqlite3-shm",
+        "project.sqlite3-journal",
+    ] {
+        let sidecar = path.join(name);
+        std::fs::write(&sidecar, b"preserve for checked open").unwrap();
+        assert!(directory.check_database(None).is_ok(), "{name}");
+        assert_eq!(
+            std::fs::read(&sidecar).unwrap(),
+            b"preserve for checked open"
+        );
+        std::fs::remove_file(sidecar).unwrap();
+    }
+}
+
+#[test]
+fn attached_writer_cannot_confirm_a_damaged_clean_head() {
+    for statement in [
+        "DELETE FROM project",
+        "UPDATE project SET seal=zeroblob(32)",
+    ] {
+        let project = TempProject::new().unwrap();
+        let music = repeat_basis(&Fixture::shared(120).project);
+        let mut writer = Writer::create(project.path(), music.clone(), &[]).unwrap();
+        let version = fixture::save(&mut writer, 1);
+        let generation = writer.generation();
+
+        let outside = Connection::open(project.path().join(DATABASE)).unwrap();
+        outside.execute(statement, []).unwrap();
+        assert!(matches!(
+            writer.close_clean(),
+            Err(Error::UnconfirmedState(_))
+        ));
+        assert_eq!(writer.current(), Some(&music));
+        assert_eq!(writer.current_version(), Some(version));
+        assert_eq!(writer.generation(), generation);
+        assert!(matches!(Writer::open(project.path()), Err(Error::Busy)));
+    }
+}
+
+#[test]
+fn editor_replay_requires_the_original_record_even_if_a_replacement_decodes() {
+    let directory = TempProject::new().unwrap();
+    let music = repeat_basis(&Fixture::shared(120).project);
+    let mut writer = Writer::create(directory.path(), music, &[]).unwrap();
+    let durable = writer.request(fixture::op(1), fixture::fret(5));
+    let (_, proof) = writer
+        .submit_editor_with_replay(durable.to_core().unwrap())
+        .unwrap()
+        .unwrap();
+    let latest = fixture::save(&mut writer, 2);
+    let before = writer.current().unwrap().clone();
+    let generation = writer.generation();
+    let history = writer.history();
+    writer.confirm_editor_replay(proof).unwrap();
+
+    let mut replacement = writer.lookup(&durable).unwrap().unwrap();
+    let Effect::Edited(ref mut transaction, _) = replacement.effect else {
+        panic!("live edit receipt");
+    };
+    transaction.id = librecompose_project_core::TransactionId::new(700).unwrap();
+    let replacement_record = Recorded::new(durable.to_bytes().unwrap(), &replacement).unwrap();
+    let outside = Connection::open(directory.path().join(DATABASE)).unwrap();
+    outside
+        .execute(
+            "UPDATE operations SET result=?1, digest=?2 WHERE id=?3",
+            rusqlite::params![
+                replacement_record.result,
+                replacement_record.checksum,
+                durable.operation.to_bytes()
+            ],
+        )
+        .unwrap();
+
+    assert_eq!(writer.lookup(&durable).unwrap(), Some(replacement));
+    assert!(matches!(
+        writer.confirm_editor_replay(proof),
+        Err(Error::UnconfirmedState(cause)) if matches!(*cause, Error::Invalid("editor receipt differs from the accepted result"))
+    ));
+    assert_eq!(writer.current(), Some(&before));
+    assert_eq!(writer.current_version(), Some(latest));
+    assert_eq!(writer.generation(), generation);
+    assert_eq!(writer.history(), history);
+}
+
+#[test]
+fn attached_receipt_confirmation_distinguishes_damage_from_an_unused_identity() {
+    for deletion in [false, true] {
+        let project = TempProject::new().unwrap();
+        let music = repeat_basis(&Fixture::shared(120).project);
+        let mut writer = Writer::create(project.path(), music.clone(), &[]).unwrap();
+        let exact = writer.save_request(fixture::op(1)).unwrap();
+        let SaveStart::Captured(ticket) = writer.begin_save(&exact).unwrap() else {
+            panic!("new Save");
+        };
+        let saved = writer.finish_save(&ticket).unwrap();
+        let Effect::Saved(version) = saved.effect else {
+            panic!("saved receipt")
+        };
+        assert_eq!(writer.lookup(&exact).unwrap(), Some(saved));
+        let unused = writer.request(fixture::op(2), Intent::Restore(version));
+        assert_eq!(writer.lookup(&unused).unwrap(), None);
+
+        let outside = Connection::open(project.path().join(DATABASE)).unwrap();
+        outside.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        let statement = if deletion {
+            "DELETE FROM operations WHERE id=?1"
+        } else {
+            "UPDATE operations SET digest=zeroblob(32) WHERE id=?1"
+        };
+        outside
+            .execute(statement, [exact.operation.to_bytes()])
+            .unwrap();
+        let expected = if deletion {
+            "missing latest operation receipt"
+        } else {
+            "receipt checksum"
+        };
+        assert!(matches!(
+            writer.lookup(&exact),
+            Err(Error::UnconfirmedState(cause)) if matches!(*cause, Error::Invalid(reason) if reason == expected)
+        ));
+        if deletion {
+            assert!(matches!(
+                writer.submit(&unused),
+                Err(Error::UnconfirmedState(cause)) if matches!(*cause, Error::Invalid("missing latest operation receipt"))
+            ));
+        }
+        let (generation, last): (i64, Vec<u8>) = outside
+            .query_row(
+                "SELECT generation, last_operation FROM project",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(generation as u64, writer.generation());
+        assert_eq!(last, exact.operation.to_bytes());
+        assert_eq!(writer.current(), Some(&music));
+        assert_eq!(writer.current_version(), Some(version));
+    }
+}
+
+#[test]
 fn corrupt_head_pointers_are_refused_before_reconciliation() {
     let mutations = [
         "UPDATE project SET saved=(SELECT min(generation) FROM versions)",

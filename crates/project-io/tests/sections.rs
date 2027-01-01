@@ -165,21 +165,45 @@ fn malformed_section_records_fail_closed_with_valid_checksums() {
         )
         .unwrap();
 
-    for value in [
-        "null",
-        r#""""#,
-        "17",
-        r#"["Secret payload"]"#,
-        r#"" Secret payload""#,
-        r#""Secret payload\u202e""#,
-        r#""Verse","section":"Verse""#,
-        r#""Verse","extra":false"#,
-        r#""\u0056erse""#,
-        &format!("\"{}\"", "🎸".repeat(33)),
+    #[derive(Clone, Copy)]
+    enum Expected {
+        Label,
+        Shape,
+        Noncanonical,
+        Valid,
+    }
+    let long = format!("\"{}\"", "🎸".repeat(33));
+    for (value, expected) in [
+        ("null", Expected::Label),
+        (r#""""#, Expected::Label),
+        ("17", Expected::Label),
+        (r#"["Secret payload"]"#, Expected::Label),
+        (r#"" Secret payload""#, Expected::Label),
+        (r#""Secret payload\u202e""#, Expected::Label),
+        (r#""Verse","section":"Verse""#, Expected::Shape),
+        (r#""Verse","extra":false"#, Expected::Shape),
+        (r#""\u0056erse""#, Expected::Noncanonical),
+        (long.as_str(), Expected::Label),
+        (r#""Verse""#, Expected::Valid),
     ] {
-        let operation = wire.replace(r#""Verse""#, value);
-        let error = Request::from_bytes(operation.as_bytes()).unwrap_err();
-        assert!(!error.to_string().contains("Secret payload"));
+        let bytes = wire.replace(r#""Verse""#, value);
+        if matches!(expected, Expected::Valid) {
+            assert_eq!(Request::from_bytes(bytes.as_bytes()).unwrap(), operation);
+        } else {
+            let error = Request::from_bytes(bytes.as_bytes()).unwrap_err();
+            assert!(!error.to_string().contains("Secret payload"));
+            assert!(
+                match expected {
+                    Expected::Label =>
+                        matches!(&error, Error::Json(json) if json.to_string().contains("invalid section label")),
+                    Expected::Shape => matches!(&error, Error::Json(json) if json.is_syntax()),
+                    Expected::Noncanonical =>
+                        matches!(&error, Error::Invalid("noncanonical operation envelope")),
+                    Expected::Valid => unreachable!(),
+                },
+                "{error}"
+            );
+        }
         let payload = original.replacen(
             r#""pickup":false}"#,
             &format!(r#""pickup":false,"section":{value}}}"#),
@@ -205,9 +229,33 @@ fn malformed_section_records_fail_closed_with_valid_checksums() {
                 params![envelope, checksum, op(1).to_bytes()],
             )
             .unwrap();
-        let Err(error) = Writer::open(dir.path()) else {
-            panic!("accepted invalid section data {value}");
-        };
-        assert!(!error.to_string().contains("Secret payload"));
+        let opened = Writer::open(dir.path());
+        if matches!(expected, Expected::Valid) {
+            let writer = opened.unwrap();
+            let saved = writer.version(writer.current_version().unwrap()).unwrap();
+            assert_eq!(
+                saved
+                    .project
+                    .timeline()
+                    .section_label(bar(1))
+                    .unwrap()
+                    .as_str(),
+                "Verse"
+            );
+        } else {
+            let error = opened.err().expect("invalid section snapshot");
+            assert!(!error.to_string().contains("Secret payload"));
+            assert!(
+                match expected {
+                    Expected::Label =>
+                        matches!(&error, Error::Json(json) if json.to_string().contains("invalid section label")),
+                    Expected::Shape => matches!(&error, Error::Json(json) if json.is_data()),
+                    Expected::Noncanonical =>
+                        matches!(&error, Error::Invalid("noncanonical snapshot")),
+                    Expected::Valid => unreachable!(),
+                },
+                "{error}"
+            );
+        }
     }
 }

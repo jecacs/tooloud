@@ -18,7 +18,10 @@ use crate::{
 
 const PAGE_SIZE: u16 = 20;
 const SAMPLE_SIZE: usize = 32;
-pub(super) const MAX_COMBINED_SNAPSHOT_BYTES: usize = 1024 * 1024;
+// Every measure, event, note and transition visited by the diff owns at least
+// one separately encoded 34-byte identity token. The pair budget therefore
+// also bounds these diff inputs to at most 61,680 combined rows.
+const MAX_COMBINED_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Serialize)]
@@ -396,7 +399,9 @@ pub(super) fn version_id(text: Option<&str>) -> Result<VersionId, CallError> {
 fn bounded(result: ProjectResult) -> Result<ProjectResult, CallError> {
     let bytes = serde_json::to_vec(&Answer::Ok(&result)).map_err(|_| failed())?;
     if bytes.len() > MAX_REPLY_BYTES {
-        return Err(too_large());
+        return Err(too_large(
+            "The comparison detail exceeds the 64 KiB local reply limit.",
+        ));
     }
     Ok(result)
 }
@@ -415,7 +420,9 @@ pub(super) fn read_error(error: Error) -> CallError {
             "savedHistoryMediaUnsupported",
             "Saved score review is available for projects without original media or audio tracks.",
         ),
-        Error::Limit("saved comparison payload bytes") => too_large(),
+        Error::Limit("saved comparison payload bytes") => {
+            too_large("These Saves exceed the 2 MiB combined stored snapshot limit for comparison.")
+        }
         Error::NeedsRecovery => recovery_pending(),
         Error::Fenced | Error::Closed | Error::NoDocument | Error::Drift => unavailable(),
         _ => failed(),
@@ -451,9 +458,41 @@ fn failed() -> CallError {
     CallError::new("savedHistoryReadFailed", "Saved history could not be read.")
 }
 
-fn too_large() -> CallError {
-    CallError::new(
-        "savedComparisonTooLarge",
-        "These Saves exceed the local score comparison limit.",
-    )
+fn too_large(message: &'static str) -> CallError {
+    CallError::new("savedComparisonTooLarge", message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_comparison_reply_has_its_own_exact_byte_limit() {
+        let response = |session: String| {
+            ProjectResult::VersionComparison(VersionComparison {
+                session,
+                revision: "4".into(),
+                head: "6".repeat(48),
+                before: "6".repeat(48),
+                after: "6".repeat(48),
+                unchanged: true,
+                notes: Changes::from_rows([], std::convert::identity),
+                events: Changes::from_rows([], std::convert::identity),
+                transitions: Changes::from_rows([], std::convert::identity),
+                score_changed: false,
+                timeline_changed: false,
+                media_changed: false,
+                song_metadata_changed: false,
+            })
+        };
+        // Isolate response admission without requiring unbounded live session names.
+        let overhead = serde_json::to_vec(&Answer::Ok(&response(String::new())))
+            .unwrap()
+            .len();
+        let boundary = 65_536 - overhead;
+        assert!(bounded(response("s".repeat(boundary))).is_ok());
+        let error = bounded(response("s".repeat(boundary + 1))).unwrap_err();
+        assert_eq!(error.reason, "savedComparisonTooLarge");
+        assert!(error.message.contains("64 KiB local reply limit"));
+    }
 }

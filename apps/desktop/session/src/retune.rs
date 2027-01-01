@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use librecompose_project_core::{
     Action as CoreAction, Alteration, Capo, Command, CommandError, Diagnostic, Fingering, Fret,
     FrettedInstrument, MeasurePosition, Note, NoteContent, NoteId, Part, Playability, Project,
-    Receipt, Request, RetuneChoice, RetunePolicy, SpelledPitch, StaffId, StringNumber,
-    Transposition, Tuning,
+    Request, RetuneChoice, RetunePolicy, SpelledPitch, StaffId, StringNumber, Transposition,
+    Tuning,
 };
 
 use librecompose_project_io::{Error, check_electric_retune_candidate};
@@ -14,7 +14,7 @@ use librecompose_project_io::{Error, check_electric_retune_candidate};
 use crate::{
     Action, Document, Edit, MAX_RETUNE_CHOICES, Names, Pitch, Refusal, RetuneNoteChoice,
     RetunePreserve, RetuneStringChoice, Stop, TuningPitch, measures::supports_guitar_part,
-    refusal::harmonic_key_changed, refuse, scores,
+    project::EditAcceptance, refusal::harmonic_key_changed, refuse, scores,
 };
 
 pub(crate) const ELECTRIC_HIGHEST_FRET: Fret = Fret::new(24);
@@ -190,7 +190,10 @@ fn invalid_open_pitch() -> Refusal {
     )
 }
 
-pub(crate) fn submit(editor: &mut Document, request: Request) -> Result<Option<Receipt>, Error> {
+pub(crate) fn submit(
+    editor: &mut Document,
+    request: Request,
+) -> Result<Option<EditAcceptance>, Error> {
     if let (Document::Scratch(service), CoreAction::Edit { commands, .. }) =
         (&mut *editor, &request.action)
         && let [Command::RetunePart { part, .. }] = commands.as_slice()
@@ -203,9 +206,9 @@ pub(crate) fn submit(editor: &mut Document, request: Request) -> Result<Option<R
             .submit_checked(request, |candidate| {
                 check_electric_retune_candidate(candidate, part)
             })??;
-        return Ok(Some(receipt));
+        return Ok(Some(EditAcceptance::scratch(receipt)));
     }
-    editor.submit(request)
+    editor.submit_with_replay(request)
 }
 
 pub(crate) fn unplayable() -> Refusal {

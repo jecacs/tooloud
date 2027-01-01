@@ -201,7 +201,12 @@ fn clear_undo_and_recovery_keep_assignments_and_exact_receipts() {
     drop(writer);
 
     let child = Process::new(std::env::current_exe().unwrap())
-        .args(["--exact", "reopen_pending_recovery", "--ignored"])
+        .args([
+            "--exact",
+            "reopen_pending_recovery",
+            "--ignored",
+            "--nocapture",
+        ])
         .env("TOO_LOUD_CREDITS_PROJECT", directory.path())
         .env("TOO_LOUD_CREDITS_CLEAR", String::from_utf8(wire).unwrap())
         .output()
@@ -211,6 +216,13 @@ fn clear_undo_and_recovery_keep_assignments_and_exact_receipts() {
         "{}\n{}",
         String::from_utf8_lossy(&child.stdout),
         String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&child.stdout)
+            .lines()
+            .any(|line| line == "fresh-song-metadata-receipt-verified"),
+        "fresh-process verification did not run: {}",
+        String::from_utf8_lossy(&child.stdout)
     );
 
     let mut writer = Writer::open(directory.path()).unwrap();
@@ -276,6 +288,7 @@ fn reopen_pending_recovery() {
             .song_metadata()
             .is_empty()
     );
+    println!("fresh-song-metadata-receipt-verified");
 }
 
 #[test]

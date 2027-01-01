@@ -1156,7 +1156,10 @@ fn a_failed_storage_read_does_not_change_custody_or_create_a_generation() {
     let moved = library.0.join("moved");
     fs::rename(&slot, &moved).unwrap();
     let refused = call(host, list(&attached));
-    assert!(refused.get("error").is_some(), "{refused}");
+    assert_eq!(
+        refused["error"]["reason"], "savedHistoryReadFailed",
+        "{refused}"
+    );
     assert!(!refused.to_string().contains(moved.to_str().unwrap()));
     fs::rename(moved, &slot).unwrap();
     assert_eq!(ok(host, list(&attached))["head"], saved);
@@ -1771,36 +1774,293 @@ fn restore_fences_writer_drift_and_preserves_the_attached_score() {
     );
 }
 
-#[test]
-fn restore_refuses_over_budget_saves_before_mutating_current_work() {
-    let library = Library::new();
-    let slot = library.slot("1");
-    let seed = synthetic_project(Media::default());
-    let measures = (100..8_000).map(|id| {
-        Measure::with_time_signature(MeasureId::new(id).unwrap(), TimeSignature::COMMON_TIME)
+fn guitar_song(guitars: usize) -> Project {
+    use librecompose_project_core::{
+        Alteration, Event, EventId, Fingering, Fret, LocalOffset, MeasurePosition, Note, NoteId,
+        NoteValue, Rational, SpelledPitch, Step, StringNumber, WrittenValue,
+    };
+
+    let measure = |bar: u128| MeasureId::new(10_000 + bar).unwrap();
+    let mut counter = 1_000_000;
+    let mut next = || {
+        counter += 1;
+        counter
+    };
+    let note = |id, string, fret, step, octave| {
+        Note::fretted(
+            NoteId::new(id).unwrap(),
+            SpelledPitch::new(step, Alteration::Natural, octave).unwrap(),
+            Fingering::new(StringNumber::new(string).unwrap(), Fret::new(fret)),
+        )
+    };
+    let parts = (0..guitars).map(|part| {
+        let mut events = Vec::new();
+        for bar in 0..100 {
+            for attack in 0..8 {
+                let position = MeasurePosition::new(
+                    measure(bar),
+                    LocalOffset::new(Rational::new(attack, 2).unwrap()).unwrap(),
+                );
+                let id = EventId::new(next()).unwrap();
+                let notes = if part == 0 {
+                    vec![note(next(), 1, 3, Step::G, 4)]
+                } else {
+                    vec![
+                        note(next(), 5, 2, Step::B, 2),
+                        note(next(), 6, 0, Step::E, 2),
+                    ]
+                };
+                events.push(
+                    Event::chord(
+                        id,
+                        position,
+                        WrittenValue::new(NoteValue::Eighth, 0).unwrap(),
+                        notes,
+                    )
+                    .unwrap(),
+                );
+            }
+        }
+        let voice = Voice::new(VoiceNumber::new(1).unwrap(), events).unwrap();
+        let staff = Staff::new(StaffId::new(100 + part as u128).unwrap(), [voice]).unwrap();
+        Part::new(
+            PartId::new(1 + part as u128).unwrap(),
+            InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+            [staff],
+        )
+        .unwrap()
     });
-    let large = Project::with_media(
-        seed.id(),
-        Timeline::new(measures).unwrap(),
-        seed.score().cloned(),
-        Media::default(),
+    let timeline = Timeline::new(
+        (0..100).map(|bar| Measure::with_time_signature(measure(bar), TimeSignature::COMMON_TIME)),
     )
     .unwrap();
-    let mut writer = Writer::create(&slot, large, &[]).unwrap();
-    let version = direct_save(&mut writer, 1);
-    writer.close_clean().unwrap();
-    drop(writer);
-    let host = &mut library.host();
-    let launcher = example(host, 1);
-    let opened = open_slot(host, &launcher, "1");
-    let attached = read(host, &opened["page"]);
-    error(
-        host,
-        restore_request(&attached, "1", 100, &version, &version),
-        "savedComparisonTooLarge",
-    );
-    assert_eq!(read(host, &attached), attached);
-    assert_eq!(ok(host, list(&attached))["head"], version);
+    Project::new(
+        ProjectId::new(9).unwrap(),
+        timeline,
+        Some(Score::new(parts).unwrap()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn ordinary_guitar_saves_can_be_compared_and_restored() {
+    for (guitars, pair_bytes) in [(2, 907_752), (3, 1_428_460)] {
+        let library = Library::new();
+        let slot = library.slot("1");
+        drop(Writer::create(&slot, guitar_song(guitars), &[]).unwrap());
+
+        let mut host = library.host();
+        let launcher = example(&mut host, 1);
+        let offer = open_slot(&mut host, &launcher, "1");
+        assert_eq!(offer["kind"], "recovery");
+        assert_eq!(offer["hasSaved"], false);
+        let start = ok(
+            &mut host,
+            project(
+                &launcher,
+                json!({"action":"recover","id":"1","token":offer["token"]}),
+            ),
+        )["page"]
+            .clone();
+        let first = save(&mut host, &start, 10);
+        let at_five = refret(&mut host, &start, 11, 5);
+        let second = save(&mut host, &at_five, 12);
+        ok(&mut host, close_request(&at_five, 13, false));
+        drop(host);
+
+        let writer = Writer::open(&slot).unwrap();
+        let versions = writer.versions(None, 20).unwrap();
+        let [before, after] = versions.as_slice() else {
+            panic!("two Saves expected")
+        };
+        let digests = versions
+            .iter()
+            .map(|version| writer.version(*version).unwrap().digest)
+            .collect::<Vec<_>>();
+        assert!(
+            writer
+                .review_pair(*after, *before, *after, pair_bytes)
+                .is_ok()
+        );
+        assert!(matches!(
+            writer.review_pair(*after, *before, *after, pair_bytes - 1),
+            Err(librecompose_project_io::Error::Limit(
+                "saved comparison payload bytes"
+            ))
+        ));
+        drop(writer);
+
+        let mut host = Host::preview("01234567-89ab-4def-8123-456789abcdee".into())
+            .unwrap()
+            .with_preview_library(library.0.clone());
+        let launcher = example(&mut host, 1);
+        let opened = open_slot(&mut host, &launcher, "1");
+        assert_eq!(opened["kind"], "opened");
+        let page = read(&mut host, &opened["page"]);
+        let first = &first["version"];
+        let second = &second["version"];
+        let listing = ok(&mut host, list(&page));
+        let path = "/score/parts/0/staves/0/bars/0/voices/0/cells/0/notes/0";
+        let note = page.pointer(path).unwrap()["note"].clone();
+        assert_eq!(page.pointer(path).unwrap()["stop"]["fret"], 5);
+        assert_eq!(page["canUndo"], false);
+        assert_eq!(page["canRedo"], false);
+        assert_eq!(listing["head"], *second);
+        assert_eq!(listing["versions"], json!([first, second]));
+        for (before, after, before_fret, after_fret) in
+            [(first, second, 3, 5), (second, first, 5, 3)]
+        {
+            let comparison = ok(&mut host, compare(&page, second, before, after));
+            assert_eq!(comparison["notes"]["changed"], 1);
+            assert_eq!(comparison["notes"]["added"], 0);
+            assert_eq!(comparison["notes"]["removed"], 0);
+            let changed = &comparison["notes"]["sample"][0];
+            // The seeded first attack is event 1,000,001 and its original note is next.
+            assert_eq!(changed["id"], format!("{:032x}", 1_000_002_u128));
+            assert_eq!(changed["before"]["stop"]["fret"], before_fret);
+            assert_eq!(changed["after"]["stop"]["fret"], after_fret);
+        }
+        assert_eq!(read(&mut host, &page), page);
+
+        let identity = ok(&mut host, restore_request(&page, "1", 19, second, second));
+        assert_eq!(identity["reply"]["change"]["kind"], "unchanged");
+        assert_eq!(identity["page"], page);
+        let dirty = refret(&mut host, &page, 20, 7);
+        let request = restore_request(&dirty, "1", 21, first, second);
+        let restore = ok(&mut host, request.clone());
+        let restored = &restore["page"];
+        let prior_revision: u64 = dirty["score"]["revision"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            restore["reply"]["revision"],
+            (prior_revision + 1).to_string()
+        );
+        assert_eq!(restore["reply"]["change"]["kind"], "edited");
+        assert_eq!(restored.pointer(path).unwrap()["note"], note);
+        assert_eq!(restored.pointer(path).unwrap()["stop"]["fret"], 3);
+        let undone = submit(&mut host, restored, 22, json!({"do":"undo"}));
+        assert_eq!(undone.pointer(path).unwrap()["note"], note);
+        assert_eq!(undone.pointer(path).unwrap()["stop"]["fret"], 7);
+        assert_eq!(undone["project"]["dirty"], true);
+        let replay = ok(&mut host, request);
+        assert_eq!(replay["reply"], restore["reply"]);
+        assert_eq!(replay["page"], undone);
+        let redone = submit(&mut host, &undone, 23, json!({"do":"redo"}));
+        assert_eq!(redone.pointer(path).unwrap()["stop"]["fret"], 3);
+        assert_eq!(
+            ok(&mut host, list(&redone))["versions"],
+            json!([first, second])
+        );
+        ok(
+            &mut host,
+            project(
+                &redone,
+                json!({"action":"closeProject","operation":operation(24),"discard":true}),
+            ),
+        );
+        drop(host);
+
+        let writer = Writer::open(&slot).unwrap();
+        assert!(writer.recovery_offer().is_none());
+        assert_eq!(writer.current_version(), Some(versions[1]));
+        assert_eq!(writer.versions(None, 20).unwrap(), versions);
+        assert_eq!(
+            versions
+                .iter()
+                .map(|version| writer.version(*version).unwrap().digest)
+                .collect::<Vec<_>>(),
+            digests
+        );
+    }
+}
+
+#[test]
+fn large_save_can_be_restored_even_when_compare_refuses_it() {
+    use librecompose_project_core::SongMetadata;
+    use librecompose_project_io::Error;
+
+    // Canonical records for these metered measures and explicit play order
+    // have a 121-byte stride. The ASCII title makes both stored fixtures
+    // land exactly on the respective comparison admission boundary.
+    for (bars, letters, budget) in [(4_327, 45, 1_048_576), (8_660, 40, 2_097_152)] {
+        let library = Library::new();
+        let slot = library.slot("1");
+        let seed = synthetic_project(Media::default());
+        let measures = (100..100 + bars).map(|id| {
+            Measure::with_time_signature(MeasureId::new(id).unwrap(), TimeSignature::COMMON_TIME)
+        });
+        let title = "A".repeat(letters);
+        let large = Project::with_media(
+            seed.id(),
+            Timeline::new(measures).unwrap(),
+            seed.score().cloned(),
+            Media::default(),
+        )
+        .unwrap()
+        .with_song_metadata(SongMetadata::new(&title, "", "").unwrap());
+        let mut writer = Writer::create(&slot, large, &[]).unwrap();
+        let version = direct_save(&mut writer, 1);
+        let id = writer.current_version().unwrap();
+        assert!(
+            writer.review_pair(id, id, id, budget).is_ok(),
+            "{bars} bars"
+        );
+        assert!(matches!(
+            writer.review_pair(id, id, id, budget - 1),
+            Err(Error::Limit("saved comparison payload bytes"))
+        ));
+        writer.close_clean().unwrap();
+
+        let host = &mut library.host();
+        let launcher = example(host, 1);
+        let opened = open_slot(host, &launcher, "1");
+        let attached = read(host, &opened["page"]);
+        assert_eq!(
+            ok(host, compare(&attached, &version, &version, &version))["unchanged"],
+            true
+        );
+        let longer = title.clone() + "A";
+        let changed = edit(
+            host,
+            &attached,
+            100,
+            json!({
+                "do":"setSongMetadata","title":longer,"artist":"","author":""
+            }),
+        );
+        let newer = save(host, &changed, 101)["version"].clone();
+        let page = read(host, &changed);
+        let pair = compare(&page, &newer, &version, &newer);
+        if budget == 1_048_576 {
+            assert_eq!(ok(host, pair)["songMetadataChanged"], true);
+        } else {
+            let refused = call(host, pair);
+            assert_eq!(
+                refused["error"]["reason"], "savedComparisonTooLarge",
+                "{refused}"
+            );
+            assert!(
+                refused["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("2 MiB")
+            );
+        }
+        assert_eq!(read(host, &page), page);
+        let restored = ok(host, restore_request(&page, "1", 102, &newer, &newer));
+        assert_eq!(restored["reply"]["change"]["kind"], "unchanged");
+        assert_eq!(restored["page"], page);
+        let restored = ok(host, restore_request(&page, "1", 103, &version, &newer));
+        assert_eq!(restored["reply"]["change"]["kind"], "edited");
+        assert_eq!(restored["page"]["songMetadata"]["title"], title);
+        assert_eq!(
+            ok(host, list(&restored["page"]))["versions"],
+            json!([version, newer])
+        );
+    }
 }
 
 #[test]
@@ -2208,4 +2468,60 @@ fn a_reopened_bend_operation_conflict_refuses_without_changing_the_receipt_or_sc
     ok(&mut host, close_request(&undone, 6, false));
     let writer = Writer::open(&slot).unwrap();
     assert_eq!(writer.lookup(&old_bend).unwrap(), Some(original_receipt));
+}
+
+#[test]
+fn title_only_compare_and_restore_preserve_the_entire_score() {
+    let library = Library::new();
+    let mut host = library.host();
+    let blank = example(&mut host, 1);
+    let note = put(&mut host, &blank, 100);
+    let credits = |title| json!({"do":"setSongMetadata","title":title,"artist":"","author":""});
+    let first = edit(&mut host, &note, 101, credits("First title"));
+    let v1 = save(&mut host, &first, 102)["version"].clone();
+    let second = edit(&mut host, &first, 103, credits("Second title"));
+    let v2 = save(&mut host, &second, 104)["version"].clone();
+    let page = read(&mut host, &second);
+    let diff = ok(&mut host, compare(&page, &v2, &v1, &v2));
+    assert_eq!(diff["songMetadataChanged"], true);
+    for flag in [
+        "unchanged",
+        "scoreChanged",
+        "timelineChanged",
+        "mediaChanged",
+    ] {
+        assert_eq!(diff[flag], false, "{flag}");
+    }
+    let empty = json!({"added":0,"removed":0,"changed":0,"omitted":0,"sample":[]});
+    assert_eq!(diff["notes"], empty);
+    assert_eq!(diff["events"], empty);
+    assert!(diff.get("transitions").is_none());
+    assert_eq!(
+        ok(&mut host, compare(&page, &v2, &v2, &v2))["unchanged"],
+        true
+    );
+    assert_eq!(read(&mut host, &page), page);
+
+    let restored = ok(&mut host, restore_request(&page, "1", 105, &v1, &v2));
+    assert_eq!(restored["reply"]["change"]["kind"], "edited");
+    let restored = &restored["page"];
+    assert_eq!(restored["songMetadata"]["title"], "First title");
+    assert_eq!(restored["project"]["dirty"], true);
+    assert_eq!(restored["score"]["parts"], page["score"]["parts"]);
+    let undone = submit(&mut host, restored, 106, json!({"do":"undo"}));
+    assert_eq!(undone["songMetadata"]["title"], "Second title");
+    assert_eq!(undone["project"]["dirty"], false);
+    assert_eq!(undone["score"]["parts"], page["score"]["parts"]);
+    assert_eq!(ok(&mut host, list(&undone))["versions"], json!([v1, v2]));
+    drop(host);
+
+    let writer = Writer::open(library.0.join("1")).unwrap();
+    let versions = writer.versions(None, 20).unwrap();
+    assert_eq!(versions.len(), 2);
+    let first = writer.version(versions[0]).unwrap().project;
+    let second = writer.version(versions[1]).unwrap().project;
+    assert_eq!(first.song_metadata().title(), "First title");
+    assert_eq!(second.song_metadata().title(), "Second title");
+    assert_eq!(first.score(), second.score());
+    assert_eq!(first.timeline(), second.timeline());
 }

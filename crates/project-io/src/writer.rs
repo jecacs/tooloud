@@ -17,6 +17,13 @@ use crate::{
     operation::{Effect, Envelope, Intent, Receipt, Recorded, Request, Scope, VersionId},
 };
 
+/// Fixed-size proof of a managed editor result that was durably accepted.
+#[derive(Clone, Copy, Debug)]
+pub struct EditorReplay {
+    operation: OperationId,
+    checksum: Digest,
+}
+
 /// A checked earlier Save. Its version ID, contents and digest never change.
 pub struct SavedVersion {
     /// Immutable version identifier in the originating lineage.
@@ -389,16 +396,42 @@ impl Writer {
             return Err(Error::Scope);
         }
         let database = self.database()?;
-        database.check(&self.header)?;
-        match database.receipt(&self.header, request.operation)? {
+        match self.checked_receipt(database, request.operation)? {
             Some((_, accepted, receipt)) if accepted == *request => {
                 if let Effect::Saved(version) = receipt.effect {
-                    database.version(&self.header, version.generation)?;
+                    database
+                        .version(&self.header, version.generation)
+                        .map_err(|error| Error::UnconfirmedState(Box::new(error)))?;
                 }
                 Ok(Some(receipt))
             }
             Some(_) => Err(Error::OperationConflict),
             None => Ok(None),
+        }
+    }
+
+    fn checked_receipt(
+        &self,
+        database: &Database,
+        operation: OperationId,
+    ) -> Result<Option<(Digest, Request, Receipt)>, Error> {
+        database.check(&self.header)?;
+        database
+            .receipt(&self.header, operation)
+            .map_err(|error| Error::UnconfirmedState(Box::new(error)))
+    }
+
+    /// Confirms the same validated stored record that issued an editor result.
+    ///
+    /// The caller checks its exact live intent first. Confirmation reads only
+    /// the attached head and addressed receipt and publishes nothing.
+    pub fn confirm_editor_replay(&self, proof: EditorReplay) -> Result<(), Error> {
+        let database = self.database()?;
+        match self.checked_receipt(database, proof.operation)? {
+            Some((checksum, _, _)) if checksum == proof.checksum => Ok(()),
+            _ => Err(Error::UnconfirmedState(Box::new(Error::Invalid(
+                "editor receipt differs from the accepted result",
+            )))),
         }
     }
 
@@ -417,6 +450,17 @@ impl Writer {
     /// The caller keeps live receipts for retries, including edits from before
     /// adoption. Use [`Self::lookup`] for a retained durable envelope.
     pub fn submit_editor(&mut self, request: CoreRequest) -> Result<Option<CoreReceipt>, Error> {
+        self.submit_editor_with_replay(request)
+            .map(|fresh| fresh.map(|(receipt, _)| receipt))
+    }
+
+    /// Commits an editor operation and returns its live result and replay proof.
+    ///
+    /// An exact durable retry returns `None` without executing the operation.
+    pub fn submit_editor_with_replay(
+        &mut self,
+        request: CoreRequest,
+    ) -> Result<Option<(CoreReceipt, EditorReplay)>, Error> {
         let durable = Request::for_editor(self.scope(), &request)?;
         self.submit_operation(&durable, Some(request))
             .map(|(_, core)| core)
@@ -426,7 +470,7 @@ impl Writer {
         &mut self,
         request: &Request,
         editor: Option<CoreRequest>,
-    ) -> Result<(Receipt, Option<CoreReceipt>), Error> {
+    ) -> Result<(Receipt, Option<(CoreReceipt, EditorReplay)>), Error> {
         if let Some(receipt) = self.lookup(request)? {
             return Ok((receipt, None));
         }
@@ -485,7 +529,11 @@ impl Writer {
                 next.last_operation = Some(request.operation);
                 let record = self.provisional(Recorded::new(encoded, &receipt))?;
                 self.commit(next, Some(work), Some((&receipt, &record)), None)?;
-                Ok((receipt, Some(core)))
+                let proof = EditorReplay {
+                    operation: request.operation,
+                    checksum: record.checksum,
+                };
+                Ok((receipt, Some((core, proof))))
             }
             Err(error) => {
                 // Issued identities are retired even though this binds no receipt.
@@ -583,10 +631,11 @@ impl Writer {
 
     /// Closes a session whose work matches the latest Save.
     pub fn close_clean(&mut self) -> Result<(), Error> {
-        self.database()?;
+        let database = self.database()?;
         if self.is_dirty() {
             return Err(Error::Unsaved);
         }
+        database.check(&self.header)?;
         self.close();
         Ok(())
     }
@@ -763,6 +812,28 @@ impl Writer {
             self.review_version(database, after)?
         };
         Ok((before, after))
+    }
+
+    /// Loads the Restore source after checking the current saved head.
+    ///
+    /// The selected snapshot has the normal Save size limit. The current head
+    /// must still belong to the attached writer and have a matching Save row.
+    pub fn restore_source(
+        &self,
+        head: VersionId,
+        source: VersionId,
+    ) -> Result<SavedVersion, Error> {
+        let database = self.review_database()?;
+        self.check_review_head(database, head)?;
+        if self
+            .saved
+            .as_ref()
+            .is_some_and(|saved| !saved.project.media().tracks().is_empty())
+        {
+            return Err(Error::Unsupported("saved review media"));
+        }
+        database.saved_length(&self.header, self.check_version(source)?)?;
+        self.review_version(database, source)
     }
 
     fn review_database(&self) -> Result<&Database, Error> {

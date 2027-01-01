@@ -408,9 +408,7 @@ impl Database {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if read_header(&tx)? != *current {
-            return Err(Error::Drift);
-        }
+        confirm_head(&tx, current)?;
         if header.session != current.session {
             tx.execute(
                 "INSERT INTO sessions VALUES (?1, ?2)",
@@ -481,17 +479,17 @@ impl Database {
 
     pub fn check(&self, confirmed: &Header) -> Result<(), Error> {
         self.directory.check_database(Some(self.inode))?;
-        if read_header(&self.connection)? != *confirmed {
-            return Err(Error::Drift);
-        }
-        Ok(())
+        confirm_head(&self.connection, confirmed).map_err(|error| match error {
+            Error::Drift => error,
+            error => Error::UnconfirmedState(Box::new(error)),
+        })
     }
 
     pub fn receipt(
         &self,
         header: &Header,
         operation: OperationId,
-    ) -> Result<Option<(Vec<u8>, Request, Receipt)>, Error> {
+    ) -> Result<Option<(Digest, Request, Receipt)>, Error> {
         let record = self
             .connection
             .query_row(
@@ -539,7 +537,7 @@ impl Database {
         if session_start > generation {
             return Err(Error::Invalid("receipt predates its issuing session"));
         }
-        Ok(Some((recorded.envelope, request, receipt)))
+        Ok(Some((recorded.checksum, request, receipt)))
     }
 
     pub fn version(&self, header: &Header, generation: i64) -> Result<Snapshot, Error> {
@@ -686,6 +684,23 @@ impl Database {
                 .pragma_query_value(None, "synchronous", |row| row.get(0))?,
         ))
     }
+}
+
+fn confirm_head(connection: &Connection, expected: &Header) -> Result<(), Error> {
+    if read_header(connection)? != *expected {
+        return Err(Error::Drift);
+    }
+    if let Some(operation) = expected.last_operation {
+        let exists = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE id=?1)",
+            [operation.to_bytes()],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !exists {
+            return Err(Error::Invalid("missing latest operation receipt"));
+        }
+    }
+    Ok(())
 }
 
 fn read_header(connection: &Connection) -> Result<Header, Error> {

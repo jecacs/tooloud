@@ -16,7 +16,8 @@ use librecompose_project_core::{
     SessionId,
 };
 use librecompose_project_io::{
-    Effect, Error, RecoveryOffer, Request as StorageRequest, SaveStart, VersionId, Writer,
+    EditorReplay, Effect, Error, RecoveryOffer, Request as StorageRequest, SaveStart, VersionId,
+    Writer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -198,16 +199,45 @@ impl Document {
     }
 
     pub(crate) fn submit(&mut self, request: Request) -> Result<Option<Receipt>, Error> {
+        self.submit_with_replay(request)
+            .map(|fresh| fresh.map(|accepted| accepted.receipt))
+    }
+
+    pub(crate) fn submit_with_replay(
+        &mut self,
+        request: Request,
+    ) -> Result<Option<EditAcceptance>, Error> {
         match self {
-            Self::Scratch(service) => Ok(Some(
+            Self::Scratch(service) => Ok(Some(EditAcceptance::scratch(
                 service
                     .as_mut()
                     .as_mut()
                     .expect("scratch service")
                     .submit(request)?,
-            )),
-            Self::Managed(project) => project.writer.submit_editor(request),
+            ))),
+            Self::Managed(project) => {
+                project
+                    .writer
+                    .submit_editor_with_replay(request)
+                    .map(|fresh| {
+                        fresh.map(|(receipt, proof)| EditAcceptance {
+                            receipt,
+                            durable: Some(proof),
+                        })
+                    })
+            }
         }
+    }
+
+    pub(crate) fn confirm_editor_replay(
+        &mut self,
+        accepted: &EditAcceptance,
+    ) -> Result<(), CallError> {
+        let Some(proof) = accepted.durable else {
+            return Ok(());
+        };
+        let project = self.managed_mut().ok_or_else(uncertain)?;
+        project.require_confirmed_receipt(project.writer.confirm_editor_replay(proof).is_ok())
     }
 
     pub(crate) fn clipboard_operation_used(
@@ -258,6 +288,21 @@ impl Document {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct EditAcceptance {
+    pub(crate) receipt: Receipt,
+    durable: Option<EditorReplay>,
+}
+
+impl EditAcceptance {
+    pub(crate) fn scratch(receipt: Receipt) -> Self {
+        Self {
+            receipt,
+            durable: None,
+        }
+    }
+}
+
 pub(crate) struct Managed {
     id: String,
     writer: Writer,
@@ -293,6 +338,14 @@ impl Managed {
         self.uncertain || self.writer.is_fenced()
     }
 
+    fn require_confirmed_receipt(&mut self, confirmed: bool) -> Result<(), CallError> {
+        if confirmed {
+            return Ok(());
+        }
+        self.uncertain = true;
+        Err(uncertain())
+    }
+
     fn write_error(&mut self, error: Error) -> CallError {
         // Custody checks can fail at the filesystem lookup before they can
         // report Drift, including when the slot or its lock was moved away.
@@ -300,6 +353,7 @@ impl Managed {
             error,
             Error::Drift
                 | Error::Uncertain(_)
+                | Error::UnconfirmedState(_)
                 | Error::Fenced
                 | Error::Io(_)
                 | Error::Invalid("project file must be a regular, singly linked, owned file")
@@ -1093,7 +1147,15 @@ impl Session {
             unreachable!("captured Save request")
         };
         let version = match attempt.version {
-            Some(version) => version,
+            Some(version) => {
+                let confirmed = matches!(
+                    project.writer.lookup(&attempt.request),
+                    Ok(Some(receipt)) if receipt.effect == Effect::Saved(version)
+                );
+                project.require_confirmed_receipt(confirmed)?;
+                version
+            }
+
             None => {
                 let receipt = project
                     .writer
@@ -1331,6 +1393,10 @@ fn project_error(error: Error) -> CallError {
         ),
         Error::Unsaved => dirty(),
         Error::OperationConflict => conflicting_operation(),
+        Error::IncompleteProject => CallError::new(
+            "projectStorageFailed",
+            "This project slot does not yet contain a readable Save or recovery record. Its files have been kept. If another window is saving this project, try again after it finishes.",
+        ),
         Error::Unsupported(_) => CallError::new(
             "projectUnsupported",
             format!("This score cannot be saved as a local project. {error}"),

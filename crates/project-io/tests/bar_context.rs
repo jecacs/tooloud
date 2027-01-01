@@ -142,7 +142,12 @@ fn adopted_and_managed_meter_changes_preserve_notes_and_operation_identity() {
     writer.close_clean().unwrap();
 
     let child = Process::new(std::env::current_exe().unwrap())
-        .args(["--exact", "reopen_meter_in_fresh_process", "--ignored"])
+        .args([
+            "--exact",
+            "reopen_meter_in_fresh_process",
+            "--ignored",
+            "--nocapture",
+        ])
         .env("TOOLOUD_BAR_CONTEXT_PROJECT", directory.path())
         .env(
             "TOOLOUD_BAR_CONTEXT_EDIT",
@@ -155,6 +160,13 @@ fn adopted_and_managed_meter_changes_preserve_notes_and_operation_identity() {
         "{}\n{}",
         String::from_utf8_lossy(&child.stdout),
         String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&child.stdout)
+            .lines()
+            .any(|line| line == "fresh-meter-receipt-verified"),
+        "fresh-process verification did not run: {}",
+        String::from_utf8_lossy(&child.stdout)
     );
 
     let mut writer = Writer::open(directory.path()).unwrap();
@@ -207,6 +219,7 @@ fn reopen_meter_in_fresh_process() {
     assert_eq!(writer.generation(), generation);
     assert_eq!(writer.history(), (0, 0));
     writer.close_clean().unwrap();
+    println!("fresh-meter-receipt-verified");
 }
 
 #[test]
