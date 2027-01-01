@@ -55,7 +55,7 @@ The [desktop preview](../compatibility/vibrato-preview.md) resolves performed no
 
 ## Invalid structure and conflicting fingering differ
 
-**Implemented** for M0.1 validation, M0.2 fretboard diagnostics, M0.3 string conflicts and S1 multi-instrument validation, retuning, unmapped percussion and completeness diagnostics · Validate the whole candidate, reject invalid structure and preserve valid musical data with explicit playability, mapping and completeness diagnostics. `Command::RetunePart` requires an explicit fret-preserving or pitch-preserving policy. **Accepted** for later packages · Techniques such as harmonics, reports of unsupported techniques and mid-part instrument changes.
+**Implemented** for M0.1 validation, M0.2 fretboard diagnostics, M0.3 string conflicts and S1 multi-instrument validation, retuning, unmapped percussion and completeness diagnostics · Validate the whole candidate, reject invalid structure and preserve valid musical data with explicit playability, mapping and completeness diagnostics. `Command::RetunePart` requires an explicit fret-preserving or pitch-preserving policy. The [fretted-technique workflow](../compatibility/fretted-techniques.md) projects supported harmonics with a written stop and a separate sounding attack. Broader technique reporting and mid-part instrument changes remain part of later work.
 
 ```mermaid
 flowchart TB

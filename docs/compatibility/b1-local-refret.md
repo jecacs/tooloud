@@ -23,7 +23,7 @@ cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline --
 | Scoped caller | Read the authorized string, fret, written pitch and MIDI note from the grant's frozen basis. Propose a different fret on that string, check the choice or withdraw it. |
 | Tab's command service | Stage each alternative in a separate [work version](../../crates/project-core/src/service/work.rs). Recheck the live review, grant and recorded dependencies when [committing the selected change](../../crates/project-core/src/service.rs). Own the single Undo and Redo history. |
 
-Only an ordinary fretted note without a tie or playability finding in a measure that plays once qualifies. The caller cannot address another chord member, browse a full measure, or obtain other notes, labels or files. Switching tabs keeps the original attachment. Matching names on another window confer no access.
+An ordinary fretted note qualifies if its measure plays exactly once, it has no playability finding, and it is outside all ties and written fretted transitions. The caller cannot address another chord member, browse a full measure, or obtain other notes, labels or files. Switching tabs keeps the original attachment. Matching names on another window confer no access.
 
 The trusted score review includes the stopped MIDI key and the score-derived attack key. For a natural harmonic at fret 7 on the first string, the stop is MIDI 71 and the attack is MIDI 83. The review also identifies the articulation and harmonic touch fret. The scoped caller continues to read the stopped values from its frozen basis.
 

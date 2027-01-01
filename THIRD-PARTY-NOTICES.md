@@ -16,7 +16,7 @@ The Rust workspace at the root has no external Cargo dependencies. The [desktop]
 
 ## Desktop
 
-The desktop editor in [apps/desktop](apps/desktop/README.md) uses the packages below. Exact versions and checksums are in [package-lock.json](package-lock.json), the [lock file of the session](apps/desktop/session/Cargo.lock) and the [lock file of the native window](apps/desktop/src-tauri/Cargo.lock). Nothing here has been distributed.
+The desktop editor in [apps/desktop](apps/desktop/README.md) uses the packages below. Exact versions and checksums are in [package-lock.json](package-lock.json), the [lock file of the session](apps/desktop/session/Cargo.lock), the [lock file of the native window](apps/desktop/src-tauri/Cargo.lock), and the [standalone project storage lock file](crates/project-io/Cargo.lock). This table describes source dependencies. The inventory of a distribution depends on the artifact.
 
 | Component | Where it is | Terms |
 |---|---|---|
@@ -25,16 +25,20 @@ The desktop editor in [apps/desktop](apps/desktop/README.md) uses the packages b
 | Bravura, the music font inside of the alphaTab package | In the window, unchanged | [SIL Open Font License 1.1](https://github.com/CoderLine/alphaTab/blob/v1.9.0/packages/alphatab/font/bravura/Bravura-OFL.txt) |
 | React and React DOM 19.3.1, scheduler 0.28.0 | In the window | MIT |
 | Tauri API 2.13.0 | In the window | Apache-2.0 or MIT |
-| Tauri 2.13.1 and the crates that it needs, together 234 on Linux and 201 on macOS (`cargo tree -e normal`) | In the native program | Mostly MIT or Apache-2.0. Five are under MPL-2.0: cssparser, cssparser-macros, dtoa-short, option-ext and selectors. |
+| Tauri 2.13.1 and its runtime crates (234 on Linux and 201 on macOS in the previously inspected `cargo tree -e normal` graphs) | In the native program | Mostly MIT or Apache-2.0. Five are under MPL-2.0: cssparser, cssparser-macros, dtoa-short, option-ext and selectors. |
 | Serde 1.0.230 and serde_json 1.0.157 | In the Rust session and native score export request decoder | MIT or Apache-2.0 |
 | quick-xml 0.42.0 and zip 9.10.0 | The Rust import worker reads XML and stored or deflated archive members. | MIT |
 | flate2 1.1.11 and crc32fast 1.5.6 | Strict deflate stream and archive member checksum checks. | MIT or Apache-2.0 |
 | base64 0.22.1 and sha2 0.10.9 | Import chunk decoding, source content identity and reviewed export digests. | MIT or Apache-2.0 |
 | nix 0.32.0 | Linux import worker supervision and local export directory operations on Linux and macOS. | MIT |
 | getrandom 0.4.4 | Fresh review tickets for local score export. | MIT or Apache-2.0 |
+| SQLite | System library used by the desktop session and native application for project storage. The library version depends on the system environment. | [SQLite public-domain statement](https://www.sqlite.org/copyright.html). Verify the target system library and its accompanying notices for the artifact. |
+| rusqlite 0.44.0 | Rust interface used by project storage. | MIT |
+| libsqlite3-sys 0.41.0 | Rust bindings to SQLite's C API through rusqlite. The current configuration links system SQLite. | MIT |
 | WebKitGTK 4.1 on Linux, WebKit on macOS | Belongs to the system and is not part of the program | Terms of the system |
 | Verovio 6.5.0 | Only in the [renderer comparison](tests/renderer-comparison), never in the window | [LGPL-3.0](https://github.com/rism-digital/verovio/blob/version-6.5.0/COPYING.LESSER) |
-| Vite, Vitest, TypeScript, Biome, Playwright Core, the Tauri command line and type packages | Tools that build and test | MIT or Apache-2.0 |
+| Vite, Vitest, TypeScript, Biome, Playwright Core, the Tauri command line and type packages | Named build and test tools | Their locked package metadata specifies MIT, Apache-2.0 or a choice of both. Transitive packages have their own terms. |
+| lightningcss 1.33.0 and optional platform packages | Transitive Vite development dependency recorded in the npm lock file | MPL-2.0 |
 
 What these terms ask of Too Loud:
 

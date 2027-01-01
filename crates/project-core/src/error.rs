@@ -315,9 +315,9 @@ pub enum StructureError {
     EmptyForm,
     /// A form plays a measure that the grid does not contain.
     UnknownFormMeasure(MeasureId),
-    /// A form has more entries than
-    /// [`Timeline::MAX_OCCURRENCES`](crate::Timeline::MAX_OCCURRENCES), also
-    /// the form of a new timeline, which plays every measure of its grid once.
+    /// A form exceeds its entry limit. The default is
+    /// [`Timeline::MAX_OCCURRENCES`](crate::Timeline::MAX_OCCURRENCES).
+    /// Callers can give the repeat compiler a lower limit.
     FormTooLong,
     /// A project would hold more sources than
     /// [`Media::MAX_SOURCES`](crate::Media::MAX_SOURCES).
@@ -404,7 +404,7 @@ pub enum StructureError {
     /// An event starts before the previous event of its voice ends.
     ///
     /// The events of a voice must be listed in time order without overlap.
-    /// Simultaneous notes belong in another voice or, later, in a chord.
+    /// Simultaneous notes can belong to a chord or to different voices.
     EventOutOfSequence {
         /// The voice that holds both events.
         voice: VoiceSlot,
@@ -743,11 +743,7 @@ impl fmt::Display for StructureError {
                     "the form plays measure {measure:?}, which the grid lacks"
                 )
             }
-            Self::FormTooLong => write!(
-                formatter,
-                "a form holds at most {} entries",
-                crate::Timeline::MAX_OCCURRENCES
-            ),
+            Self::FormTooLong => formatter.write_str("the form exceeds its entry limit"),
             Self::TooManySources => write!(
                 formatter,
                 "a project holds at most {} sources",

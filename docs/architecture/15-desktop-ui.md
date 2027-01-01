@@ -98,7 +98,7 @@ sequenceDiagram
     S-->>M: Both views show n1
 ```
 
-The [editor](../../apps/desktop/src/editor/editor.ts) knows no musical rule. Rust lists the places where the caret can stand, the pitch of each line and space, and the strings that can play a pitch. The digits of a fret wait in the editor until they are complete, then become one command. After three attempts without an answer the window says so and keeps the request for `Enter`. If the score changed before an action arrived, the window shows the new score and asks whether to do it again.
+Rust owns the editable score, lists the places where the caret can stand and identifies the pitches and playable strings. The [editor](../../apps/desktop/src/editor/editor.ts) checks the projected stop grid, gaps, fretted pitches, tuning and techniques. The [bar context validator](../../apps/desktop/src/editor/bar-context.ts) checks effective clefs and key signatures, staff positions and bar boundaries. A change to a Rust projection rule needs the matching validator and workflow checks. Fret digits wait until they are complete, then become one command. An unresolved reply retains its operation identity for the [editor’s recovery workflow](../../apps/desktop/README.md#work-with-several-scores).
 
 The receipt identifies the original result. The page identifies the current state. Its `lastOperation` names the request that advanced the revision, or is null at open. Refusals, unchanged edits and retries leave it alone. When an answer was lost, a newer revision alone cannot prove that the queued Undo belongs to that edit. Replaying a historical Undo or Redo after later work cannot pull the viewport back to the old region.
 

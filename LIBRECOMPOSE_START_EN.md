@@ -1,6 +1,6 @@
 # Too Loud — development handoff
 
-Updated 30 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
+Updated 31 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
 
 **Resume from the [current checkpoint](docs/development.md#current-checkpoint).** Too Loud targets [macOS on Apple Silicon first](docs/development.md#platform-priority) and Linux x86_64 second. Windows is optional.
 
@@ -8,113 +8,7 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
-**30 December 2026 · Keep a blank measure and read a beat instruction.** On Linux, [enter a note in the final blank bar](docs/compatibility/gp-beaming.md) of a GP7 score and Undo. Then [change the fret under a short instruction](docs/compatibility/gp-beat-text.md), Save and reopen to check the text.
-
-**30 December 2026 · Follow a picking pattern.** Open the [GP7 exercise](docs/compatibility/gp-pick-stroke.md) on Linux. Select the first upstroke in TAB and change its fret. The next upstroke stays on the open string. Save and reopen to check all four signs.
-
-**30 December 2026 · Edit a chord on the second guitar.** Open a [two-voice exercise](docs/compatibility/gp-ensemble.md) on Linux. Change one fret, mark the other note **Ghost note** and [export the score](docs/compatibility/score-export.md). Compare the quieter attack in MIDI with the parentheses in MusicXML.
-
-**30 December 2026 · Hear a harmonic.** [Touch the first string at fret 7](docs/compatibility/fretted-techniques.md). Compare it with the ordinary stopped pitch and try a ghost note and three picking speeds.
-
-**29 December 2026 · Write a local score file.** [Export a one-bar guitar score](docs/compatibility/score-export.md) from the Song inspector. Inspect the sounding pitch in MIDI and the written pitch and three rests in MusicXML.
-
-**29 December 2026 · Follow a GP7 phrase across a bar line.** [Open the five-note phrase](docs/compatibility/gp-transitions.md#follow-a-phrase-across-the-bar-line) on Linux. Listen for the new pick on the downbeat, then try the unison and change vibrato on just one string.
-
-**29 December 2026 · Put a bass beside a guitar.** [Add a four-string bass](docs/compatibility/standard-bass.md). Compare an open E with fret 12 of the same string, mute the guitar and reopen both parts together.
-
-**29 December 2026 · Edit a second voice on another guitar.** [Open two guitar tracks](docs/compatibility/gp-ensemble.md) and change only the sixteenth after the opening rest on the second guitar. Check the same written position in bar 2.
-
-**29 December 2026 · Play two endings.** [Write a repeat](docs/compatibility/repeat-sections.md) and follow bars 1, 2, 1, 3 and 4. Change one fret and hear it on both passes.
-
-**29 December 2026 · Edit a time signature, key or clef.** [Change an existing bar](docs/compatibility/bar-context.md). Loop it in 3/4 and then 6/8. The next downbeat stays in place and the pulse changes.
-
-**29 December 2026 · Open a GP7 bend on Linux.** [Retime the marked G in a two-string chord](docs/compatibility/gp-bends.md). Check the original fret and the unaffected unison after saving and reopening.
-
-**29 December 2026 · Shape one string’s pitch.** [Edit a bend, pre-bend or release](docs/compatibility/bend.md) on a stopped note. Move the peak and listen to the result. Compare two Saves with the same fret and different curve timing.
-
-**29 December 2026 · Hear slides, Hammer-ons and Pull-offs.** [Play a three-note phrase](docs/compatibility/fretted-transitions.md#hear-the-difference). Compare a picked slide with a continuous glide. Loop both sides of a bar line and then each bar alone.
-
-**29 December 2026 · Sounding vibrato in desktop preview.** [Hear two independent gestures](docs/compatibility/vibrato-preview.md) on a chord. Unisons retain separate marked voices. The original timing and written frets stay intact.
-
-**29 December 2026 · More guitar score imports.** Try [GP7 slides, Hammer-ons and Pull-offs](docs/compatibility/gp-transitions.md) or [GP7 and GPX vibrato in mixed rhythms](docs/compatibility/gp-vibrato.md). Verify both endpoints or the exact note and attack after opening.
-
-**29 December 2026 · Bar lines in the linked editor.** [Cross a bar line](docs/compatibility/fretted-transitions.md#cross-a-bar-line) on a single string. [Insert a group of bars](docs/compatibility/measure-session.md#insert-several-blank-bars) elsewhere with a chosen meter. Undo once.
-
-**29 December 2026 · Written transitions on Linux.** [Connect two notes on one string](docs/compatibility/fretted-transitions.md) with Shift slide, Legato slide, Hammer-on or Pull-off. Save and compare the links. Use the Track inspector to check each link.
-
-**29 December 2026 · Editable vibrato on Linux.** [Open GP7 and GPX exercises](docs/compatibility/gp-vibrato.md) with independent marks on notes and attacks. Edit one occurrence of a repeated chord. Check that the other keeps its original strengths.
-
-**29 December 2026 · Compound practice on Linux in 9/8 and 12/8.** [Count three or four dotted quarters](docs/compatibility/practice-click.md#count-into-98-or-128). Check the meter before the first attack and the downbeat after the loop wraps.
-
-**29 December 2026 · Vibrato on an attack.** [Add a tremolo-bar gesture](docs/compatibility/tremolo-bar-vibrato.md) to a chord. Compare two Saves with different widths. The event changes and both note identities stay the same.
-
-**29 December 2026 · Practise in 6/8.** [Count two dotted-quarter pulses](docs/compatibility/practice-click.md) and check the written 6/8 meter in the count display. The first pulse of each bar is accented.
-
-**29 December 2026 · Written note vibrato.** [Set Slight or Wide](docs/compatibility/note-vibrato.md) on one guitar note, select it through the staff and TAB, clear the mark and undo the change. Save and reopen to verify the strength. See the current [pitch motion settings](docs/compatibility/vibrato-preview.md).
-
-**29 December 2026 · Two voices in GP7.** Open [the generated GP7 exercise](tests/fixtures/import/paired/gp7-with-rest.gp) on Linux. Select the D5 after the first rest in Voice 2, change fret 3 to 4, then save and reopen the project. [See which two-voice scores qualify](docs/compatibility/gp8-paired-voices.md).
-
-**29 December 2026 · Practise in 2/4.** Turn on [Count-in and Metronome](docs/compatibility/practice-click.md) and loop a full 2/4 bar. Count two beats once, then listen for the accent on the first beat of each pass.
-
-**28 December 2026 · Practise in 3/4.** Import a score in 3/4 and [loop its first bar at half speed](docs/compatibility/practice-click.md). Check the count of three, the accent on every downbeat and Stop during the count. A 2/2 bar still refuses the click, and the message names the supported meters.
-
-**28 December 2026 · Vibrato in the import review.** Read [which vibrato a GP6 or GP7 track declares](docs/compatibility/gp-diagnostics.md#vibrato). Notes and the tremolo bar have separate strengths. The review explains the refusal and changes nothing in the open score.
-
-**28 December 2026 · Rests in two GP8 voices.** Import the [exercise with written rests](docs/compatibility/gp8-paired-voices.md#try-it) on Linux. Select the D5 after the rest in Voice 2, change its fret, then try Undo and Redo, save and reopen.
-
-**28 December 2026 · Local proposal review.** Run the [two-fret exercise](docs/compatibility/b1-local-refret.md#try-it) against an open scratch tab. Approve one choice and Undo it without losing a manual edit on the other guitar. This step uses the Rust session library only. Desktop review controls and the MCP connection remain open.
-
-**28 December 2026 · Restore a saved version.** Use [two explicit Saves and one unsaved edit](apps/desktop/README.md#restore-a-save) to check Cancel, Restore, Undo and Redo. Save again to keep a third durable version. [Restore and recovery](docs/compatibility/restore-save.md) have different lifetimes.
-
-**28 December 2026 · Count-in and metronome.** [Start a 4/4 loop at half speed](docs/compatibility/practice-click.md). Check Stop during the count, the first guitar attacks, the accent on every downbeat and the two settings after switching tabs.
-
-**28 December 2026 · GP7 dynamics.** [Open a score with changing levels](docs/compatibility/gp7-dynamics.md). Check the two attack glyphs and the quiet mark on a written rest, edit the later attack in TAB and reopen the saved score.
-
-**28 December 2026 · Incoming tie editing.** [Remove a tie from the previous note](docs/compatibility/tie-editing.md#remove-an-incoming-tie). The selected continuation can be on a different page from the source. Check the remaining arc and the two attacks after the edit.
-
-**28 December 2026 · Two voices on one GP8 guitar.** Import the [two-bar exercise](docs/compatibility/gp8-paired-voices.md#try-it) on Linux. Check the same attack in the staff and TAB, edit Voice 2 and compare the two Saves. Reopen the project and check both voices.
-
-**28 December 2026 · Saved versions.** [Compare two guitar Saves](apps/desktop/README.md#compare-two-saves) from the open project. Try a newer unsaved edit and verify that the comparison and the working score remain independent.
-
-**28 December 2026 · Relative practice speed.** Try [50% and 100% in the opening bar](docs/compatibility/practice-speed.md). Check the displayed tempo, both guitar attacks, the wrap and the original editing position after Stop.
-
-**28 December 2026 · Tied passages and native start.** Run the [voice 4 regression](apps/desktop/test/import-voice-passage.chrome.ts) with the [desktop checks](apps/desktop/README.md#check-it). The selection crosses the first 16-bar window. Copy both ends of the tie and check that cancelling an occupied paste leaves the original selection intact. For native playback, check the [typed refusals](docs/compatibility/a1-score-plan.md#written-intent-at-native-start) and the next clean start after Undo.
-
-**27 December 2026 · Desktop checks.** Start with [Global view track actions](apps/desktop/README.md#manage-guitar-tracks) and the [numbered MusicXML and MXL profile](docs/compatibility/s3-import.md#numbered-guitar-voices-in-musicxml-and-mxl). Check the matching voice number and caret, then the capo position before confirming an edit. Use the [preview display](apps/desktop/README.md#follow-the-preview-display) across a page boundary. Test the native Apple Silicon workflow separately. The current import worker requires Linux.
-
-**27 December 2026 · Guitar editing on Linux.** Choose **Guitar duo, 20 bars**. [Write in a second voice](apps/desktop/README.md#write-in-a-second-voice), [change the capo](apps/desktop/README.md#set-a-capo) and [move the guitar](apps/desktop/README.md#manage-guitar-tracks). Check that its music survives a save and reopen. Read [version compatibility](docs/compatibility/track-editor.md#changing-the-guitar-ensemble) before using an older build. Local voice creation and file import have separate admission rules.
-
-**27 December 2026 · Imported ties.** Open a [supported tied guitar score](docs/compatibility/tie-import.md) on Linux. Check the linked staff and TAB endpoints across a bar line, edit the neighboring string, then undo, redo, save and reopen.
-
-**27 December 2026 · Written rhythm import.** Run the [Linux import exercise](docs/compatibility/s3-import.md#editable-written-rhythm-on-linux). Inspect the triplets and short values across bars 16 and 17, then edit a fret, undo, redo, save and reopen. Check both forms of double-dotted 128ths and the following selectable notes after a redraw.
-
-**27 December 2026 · Document tabs.** [Open two scores](apps/desktop/README.md#work-with-several-scores), edit both, undo on the first and return to the second. Cancel Close all at the second question. Verify that both scores are still available.
-
-**27 December 2026 · Written beats.** [Mark a passage and copy it to another tab](apps/desktop/README.md#edit-a-passage). Hold a drag over a new range and press Delete. Release, then press Delete again. Only the newly selected notes become rests. One Undo restores the entire change. Verify the other track and both neighboring attacks.
-
-**27 December 2026 · Electric score import.** Start with [a checked 24-fret guitar](docs/compatibility/import-modern.md#electric-guitars-with-six-to-nine-strings). After review, select an outer string in TAB, edit its fret, undo and change one open pitch. Save and reopen. Keep capo and multipart setup restrictions in place.
-
-**27 December 2026 · Check bar duration.** Run [Check Bar Duration](apps/desktop/README.md#check-bar-duration) on a blank guitar and on the 256-bar riff. Verify that dismissing the report keeps the caret in place.
-
-**27 December 2026 · Written section navigation.** [Jump between sections](apps/desktop/README.md#jump-between-sections) on either side of a page boundary. Double-click a marked bar number and check the written selection before copying.
-
-**27 December 2026 · Single-tone shortcuts.** Use [I and X on the sheet](apps/desktop/README.md#use-the-editing-palette) to toggle Let ring and Dead note. Verify one member of a chord, Undo and the unchanged neighboring tone.
-
-**27 December 2026 · Direct score zoom.** Open the [zoom menu](apps/desktop/README.md#choose-a-zoom-level), highlight 200% while 125% remains checked and cancel. Check the same note in both views after a committed change.
-
-**27 December 2026 · Linux guitar import.** [Review a standard guitar with a static Overdrive preset](docs/compatibility/import-modern.md#standard-guitar-with-overdrive). Confirm the omissions, open the score and change a fret. Repeat with a different voice or sound automation and verify that the current project stays intact. The Linux session still makes the final eligibility decision.
-
-**27 December 2026 · Workspace and tuning.** Start in [Electric guitar](apps/desktop/README.md#retune-an-electric-guitar). Press F5 twice, then F6 to open Track. Lower all strings by a semitone, keep the fingering and undo once. Check [pane shortcuts](docs/compatibility/score-workspace.md#pane-shortcuts) with a pending digit and [tuning bounds](docs/compatibility/electric-tuning.md#move-all-strings) on the outer strings. [UI-04](docs/plan/ui.md#ui-04) separates written beats from whole-bar commands. Native Mac verification remains open.
-
-**26 December 2026 · Integrated Linux checkpoint.** Start with [Follow playback](docs/compatibility/playback-follow.md) and [the chord exercise](apps/desktop/README.md#shape-one-note-in-a-chord). Build the session, import worker and window together. Use a [compatible project reader](docs/compatibility/articulation-storage.md#record-compatibility). The editor and the [headless audio host](docs/compatibility/a1-score-plan.md) share the plan compiler. The window uses Web Audio for preview. Keep generated capture, the synthetic host and the project writer within their documented scopes.
-
-The [score workflow checkpoint](docs/compatibility/sprint1-score-workflows.md) covers whole-bar editing, the session clipboard, project storage and the Linux guitar import profile. Start with the [playable example](docs/compatibility/sprint1-score-workflows.md#first-playable-example). Keep the broader editor and platform gates open.
-
-For the current local editor, start with the [two-guitar walkthrough](apps/desktop/README.md#edit-two-guitars). The [track interface](docs/compatibility/track-window.md), [Rust session](docs/compatibility/track-session.md) and [import qualifications](docs/compatibility/gp-track-qualification.md) extend the single-guitar checkpoint above. The selected part controls note input. Whole bars and preview use every track. Native Apple Silicon qualification remains open.
-
-For the next local guitar increment, try [Let ring](apps/desktop/README.md#let-a-string-ring) and check [stored record compatibility](docs/compatibility/let-ring-storage.md#record-compatibility). The per-note flag flows through a musician's local commands, Save and Undo. Keep broader import support, active playback behavior and target-platform evidence separate.
-
-**26 December 2026 · Local practice editor.** Follow [Practise a passage](apps/desktop/README.md#practise-a-passage) and [Mute a single string](apps/desktop/README.md#mute-a-single-string). The [checkpoint](docs/development.md#current-checkpoint) identifies the affected packages. Keep Rust session, import worker and frontend from the same build. The current reader is required for Palm mute records. Earlier counts below describe their original component revisions.
+Use the [current walkthrough](docs/development.md#current-checkpoint) to check Linux editing and saved versions. The plan also keeps the [dated evidence](docs/development.md#earlier-checkpoints) and the [package status record](docs/development.md#status-and-session-handoff).
 
 ## Working without previous sessions
 
@@ -123,7 +17,7 @@ The repository contains everything needed for work on the Rust core once the [ba
 ## Transfer checklist
 
 1. Open `tooloud/` in the development workspace or a default Git clone. For a custom checkout or archive, locate the project root containing `Cargo.toml`. Read [AGENTS.md](AGENTS.md) and follow its [CLion or RustRover MCP workflow](AGENTS.md#ide-mcp) when available. Inspect the working tree and preserve changes.
-2. Read [the current plan](docs/development.md), [ADR 0003](docs/adr/0003-foundations.md), [ADR 0004](docs/adr/0004-ai-studio.md), [ADR 0005](docs/adr/0005-project-history.md), [ADR 0006](docs/adr/0006-platform-priority.md), for audio work [ADR 0007](docs/adr/0007-device-period-handoff.md), and the assigned package. All eight plans are indexed in the [documentation map](docs/README.md#package-specifications). M0 and M1 define the first integrated workflow. M2–M4 are proposals to revisit after M1.
+2. Read [the current plan](docs/development.md), [ADR 0003](docs/adr/0003-foundations.md), [ADR 0004](docs/adr/0004-ai-studio.md), [ADR 0005](docs/adr/0005-project-history.md), [ADR 0006](docs/adr/0006-platform-priority.md), for audio work [ADR 0007](docs/adr/0007-device-period-handoff.md), and the assigned package. The [documentation map](docs/README.md#package-specifications) indexes the package plans. M0 and M1 define the first integrated workflow. M2–M4 are proposals to revisit after M1.
 3. Check source and tests using the commands below. The repository retains the original commit `c8c4d00`. That commit alone and the 17 December snapshots predate the final audit. Use the current branch for development and the [audit index](docs/research/audit-index.md) to trace earlier results.
 
 ### Portable copy

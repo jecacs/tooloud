@@ -386,11 +386,11 @@ impl Project {
         }
     }
 
-    /// Returns the playability diagnostics found when the project was validated.
+    /// Returns the diagnostics found when the project was validated.
     ///
-    /// For each part, the findings about single notes come first, in score
-    /// order, followed by the part's string conflicts, ordered by measure,
-    /// string and onset.
+    /// Incomplete measures come first. The score traversal then reports
+    /// findings for each part, including string conflicts within a grace
+    /// chord, followed by the part's ordinary-duration string conflicts.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }

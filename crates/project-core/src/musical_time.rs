@@ -47,8 +47,8 @@ impl fmt::Display for LocalOffset {
 ///
 /// This is the effective length of an ordinary (non-grace) event, and the
 /// actual length of a measure, including a shortened pickup measure. Zero and
-/// negative lengths are rejected. Grace events, which take no metrical time,
-/// will need their own representation.
+/// negative lengths are rejected. [`GraceEvent`](crate::GraceEvent) has
+/// separate written timing and takes no metrical time.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct OrdinaryLength(Rational);
 

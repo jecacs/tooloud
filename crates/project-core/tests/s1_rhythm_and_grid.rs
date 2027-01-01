@@ -747,6 +747,48 @@ mod staff_markings {
 
 mod ties_and_repeats {
     use super::*;
+    use librecompose_project_core::{RepeatSection, RepeatSectionKind};
+
+    #[test]
+    fn form_limit_description_does_not_assume_default_cap() {
+        let grid = |bars| {
+            let measures = (1..=bars)
+                .map(|id| Measure::with_time_signature(measure_id(id), TimeSignature::COMMON_TIME));
+            Timeline::new(measures).unwrap()
+        };
+        let repeat = RepeatSection {
+            start: measure_id(1),
+            kind: RepeatSectionKind::Counted {
+                end: measure_id(16),
+                times: RepeatCount::new(255).unwrap(),
+            },
+        };
+        let stored_limit = Timeline::MAX_STORED_REPEAT_OCCURRENCES;
+        // 16 bars played 255 times, followed by 16 bars played once.
+        let exact = grid(32)
+            .with_repeat_sections_limit(&[repeat], stored_limit)
+            .unwrap();
+        assert_eq!(exact.form().len(), 4_096);
+        let stored_error = grid(33)
+            .with_repeat_sections_limit(&[repeat], stored_limit)
+            .unwrap_err();
+        assert_eq!(stored_error, StructureError::FormTooLong);
+
+        let exact = grid(1)
+            .with_form(std::iter::repeat_n(measure_id(1), 65_536))
+            .unwrap();
+        assert_eq!(exact.form().len(), 65_536);
+        let default_error = grid(1)
+            .with_form(std::iter::repeat_n(measure_id(1), 65_537))
+            .unwrap_err();
+        assert_eq!(default_error, StructureError::FormTooLong);
+
+        assert_eq!(stored_error.to_string(), "the form exceeds its entry limit");
+        assert_eq!(
+            default_error.to_string(),
+            "the form exceeds its entry limit"
+        );
+    }
 
     #[test]
     fn branching_ties_across_endings_keep_one_source_note_and_suppress_continuation_attacks() {
@@ -1353,7 +1395,7 @@ mod written_tempos_and_linear_tempo_map {
             Err(TempoError::ArithmeticOverflow)
         );
 
-        // Repeating 100 written tempos across 700 passes exceeds TempoMap::MAX_CHANGES (65_536)
+        // Repeating 100 written tempos across 700 passes exceeds TempoMap::MAX_CHANGES
         // and fails cleanly before allocating 70_000 items.
         let wide = Measure::new(measure_id(10), quarters(100, 1));
         let marks = (0..100i64).map(|i| {

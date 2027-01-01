@@ -2,7 +2,7 @@
 
 [Development plan](../development.md) · [Linked score views](../architecture/04-score-and-notation.md) · [Desktop and import](../architecture/15-desktop-ui.md)
 
-[S1](../compatibility/s1-multi-instrument-score.md) is verified and [S2](../compatibility/s2-desktop-editor.md) is open. The other work below is planned. These packages build the notation and desktop contribution to M1. Add modules when their first executable check needs them. Preserve the Rust project as the authority for editing, import validation and musical identity.
+[S1](../compatibility/s1-multi-instrument-score.md) is verified. The [original S2 evidence](../compatibility/s2-desktop-editor.md) records the first linked editor. Linux has [reviewed import](../compatibility/s3-import.md) for an S3 subset and [interactive editing](../../apps/desktop/README.md) for part of S4. The requirements below cover the broader scope, including native Apple Silicon qualification and the renderer decision. These packages build the notation and desktop contribution to M1. Add modules when their first executable check needs them. Preserve the Rust project as the authority for editing, import validation and musical identity.
 
 Use the [desktop UI plan](ui.md) for the window and musician workflows across S2, S4 and S5. Its [work queue](../development.md#desktop-ui-work-queue) separates portable layout work, musical commands and studio services. Keep the requirements for closing each package below.
 
@@ -36,11 +36,11 @@ Pass when both guitar views identify the same source note before and after resiz
 
 **Import a declared musical subset with visible loss reporting.**
 
-Prerequisites are S1 and M0.5. Import testing is independent of the renderer. S3a tests an isolated importer early. Use a disposable memory-limited worker for parsing, a headless pinned alphaTab adapter for candidate GP support, a separate Rust path for MusicXML/MXL, Rust import validation in `crates/project-core` and licensed `tests/fixtures/import` cases. No dependency objects cross into the document.
+Prerequisites are S1 and M0.5. Import qualification tests the reader separately from notation drawing. The [Guitar Pro reader](../architecture/02-module-dependencies.md#desktop-beside-the-workspace) shares the pinned alphaTab package with the notation adapter. S3a tests an isolated importer early. Use a disposable memory-limited worker for parsing, a headless pinned alphaTab adapter for candidate GP support, a separate Rust path for MusicXML/MXL, Rust import validation in `crates/project-core` and licensed `tests/fixtures/import` cases. No dependency objects cross into the document.
 
 1. Define a versioned import result containing the candidate score, provenance, source locations, diagnostics and capability coverage. Parse away from the UI thread with cancellation and explicit input, decompression, element and event limits. Reject archive traversal, inconsistent ZIP local and central entries, external XML retrieval and budget violations. A timeout or process exit cannot replace the open project.
 2. Cover GP5, GP7, GP8, MusicXML and MXL separately. Preserve parts, two-staff piano, spelling, voices, string numbering, tuning, capo, pickups, tuplets, ties, repeat markers and tempo events. Check group identity on actual fixtures independently of importer settings. Preflight unsupported MusicXML alterations where importer normalization would erase them.
-3. Record per-fixture read, display, edit, perform and export status. Keep cells untested until their owning layer supplies evidence. GP3/4/6 remain experimental until separately covered.
+3. Record per-fixture read, display, edit, perform and export status. Keep cells untested until their owning layer supplies evidence. The [qualified GP6/GPX subset](../compatibility/s3-import.md) has its own Linux checks. GP3 and GP4 still need separate qualification.
 
 Pass when imported semantics match independently written expectations before committing the new document. Clarinet transposition and guitar capo must each apply once. Missing tuning and unsupported content must produce actionable diagnostics. Cancellation, malformed files and exceeded limits leave the open project untouched. Keep format/version, fixture rights, expected values, actual diagnostics and the support matrix as evidence. Successful parsing alone cannot complete later coverage cells.
 

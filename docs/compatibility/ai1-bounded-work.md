@@ -354,6 +354,8 @@ The follow-up brings the Linux suite to 924 tests per profile. Four new cases in
 
 ## Boundaries of support
 
+The [work staging check](../../crates/project-core/src/draft/names.rs) reserves changes to song metadata, section markers and repeat sections for trusted local editing. It also reserves event placement, Let ring, Palm mute, articulation, note vibrato, bends, tremolo-bar vibrato and fretted transitions. An insertion that inherits the opening clef, key signature and dynamic also requires a trusted local edit. For an authorized request at command admission, delegated staging returns `UnsupportedCommand` for this insertion before resolving any target or checking whether the grant covers it. Ordinary measure insertion remains available through the checked edit path with the required grant.
+
 - The work of an ended run cannot be approved. The musician starts a new run to continue it, or repeats the edit by hand.
 - A dependent change cannot be approved after its prerequisite was approved alone. The published prerequisite changed the facts that both read. A new version on the current project is needed.
 - The prerequisites are safe and not minimal. After a change of an instrument, the grid or the form, every later change that read it requires it. Unrelated commands between the two halves of a tied pair join the same change.

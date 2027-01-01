@@ -79,14 +79,19 @@ flowchart LR
     Session --> Core["project-core"]
     Session --> Plan["playback-plan"]
     Session --> Storage["project-io"]
+    Session --> Import["Supervised Linux import worker"]
+    Import --> XML["Rust MusicXML and MXL reader"]
+    Import --> GP["Headless Guitar Pro reader"]
+    GP --> Renderer
     Session --> Files["Reviewed MIDI or MusicXML output"]
 ```
 
 - The [session](../../apps/desktop/session/src/lib.rs) owns one `CommandService` per open document. The [local refret exercise](../compatibility/b1-local-refret.md) borrows that document in Rust without extending the window's call list. It turns identities into names, exact times into text and a run of measures into a projection. It knows no window system, so the native window, the browser preview and the tests run the same code.
 - The [local score export](14-rendering-and-export.md#local-score-files) uses the written project for MusicXML and the performed plan for MIDI. File placement requires a separate local destination and explicit approval. The development server supplies no export grant.
 
-- The [editor](../../apps/desktop/src/editor/editor.ts) holds a caret, a selection and a queue. It holds no music. Every pitch, fret, length and onset that it shows or sends came from Rust.
-- The [adapter](../../packages/notation-adapter/src/contract.ts) is the only package that knows the renderer. No object of alphaTab leaves it.
+- The [editor](../../apps/desktop/src/editor/editor.ts) holds a caret, a selection and a queue. It [checks projection and caret data](15-desktop-ui.md#one-gesture-at-a-time) from Rust, which owns the editable music.
+- The [notation adapter](../../packages/notation-adapter/src/contract.ts) owns the alphaTab drawings and exports its own geometry contract. The separate [Guitar Pro reader](../../apps/desktop/import/read-gp.mjs) uses the same pinned package headlessly. Its GP5 checks wrap `readNote` and `readVoice` before the importer produces source records. MusicXML and MXL use the Rust path. The Rust session validates what it can adopt into the project.
+- A drawing renderer change leaves the Guitar Pro reader dependency in place. The [alphaTab upgrade checks](../compatibility/s2-desktop-editor.md#what-the-adapter-takes-from-inside-alphatab) cover both mounted editor behavior and the Linux GP5 and import-profile tests.
 
 ## Planned dependency direction
 
