@@ -13,6 +13,32 @@ use librecompose_audio_handoff::{
 use super::consumer::TakeBook;
 use super::supervisor::{Armed, Books, Cause, Death, ProcessEnd, WorkerBook};
 
+fn refused_at_boundary(periods: &[PeriodReport], refused_after: &[usize], end: u64) -> bool {
+    let count = periods.partition_point(|period| period.first < end);
+    periods[..count]
+        .last()
+        .is_some_and(|period| period.first + period.frames as u64 == end)
+        && refused_after.binary_search(&count).is_ok()
+}
+
+#[cfg(test)]
+#[test]
+fn an_interruption_requires_a_refusal_at_the_actual_terminal_boundary() {
+    let period = |sequence, first| PeriodReport {
+        sequence,
+        first,
+        frames: 256,
+        lost: 0,
+        capture: Capture::Admitted,
+        output: Output::Silent(Silence::NoWorker),
+    };
+    let periods = [period(0, 0), period(1, 256)];
+    assert!(refused_at_boundary(&periods, &[1], 256));
+    assert!(!refused_at_boundary(&periods, &[], 256));
+    assert!(!refused_at_boundary(&periods, &[1], 512));
+    assert!(!refused_at_boundary(&periods, &[1], 128));
+}
+
 /// How often everything occurred. A run could pass with every period missed, so
 /// a reader has to see this.
 #[derive(Clone, Debug)]
@@ -23,6 +49,7 @@ pub struct Tally {
     /// The takes that control stopped, those whose lease ran out and those
     /// that ended with the device.
     pub ends: [usize; 3],
+    pub interrupted: usize,
     pub workers: usize,
     /// The attached ones that were killed, that hung and that ended.
     pub deaths: [usize; 3],
@@ -140,6 +167,11 @@ impl Books {
             takes: self.takes.len(),
             gaps: self.takes.iter().map(|take| take.gaps.len()).sum(),
             ends: [End::Stopped, End::LeaseRanOut, End::DeviceStopped].map(ended),
+            interrupted: self
+                .takes
+                .iter()
+                .filter(|take| take.interrupted_at.is_some())
+                .count(),
             workers: self.workers.len(),
             deaths: [Cause::Killed, Cause::Hung, Cause::Ended].map(died),
             jumps,
@@ -164,7 +196,11 @@ impl Books {
             assert_eq!(take.epoch, self.setup.epoch);
             assert_eq!(take.rate, self.setup.rate);
 
-            let (end, reason) = take.ended.expect("the run is over");
+            let (end, reason) = match (take.ended, take.interrupted_at) {
+                (Some((at, reason)), None) => (at, Some(reason)),
+                (None, Some(at)) => (at, None),
+                _ => panic!("the take has one terminal outcome: {take:?}"),
+            };
             while let Some(period) = periods.next_if(|period| period.first < take.first) {
                 assert_eq!(period.capture, Capture::NoTake, "{period:?}");
             }
@@ -188,7 +224,16 @@ impl Books {
             }
             assert_eq!((next, delivered), (end, take.delivered), "{take:?}");
             assert_eq!(gaps, take.gaps);
-            self.check_an_end(known, take.first, end, reason, periods.peek().copied());
+            assert_ne!(known.stopped, Some(Stop::Cancelled), "{known:?}");
+            assert!(end <= take.first.max(known.renewed_at) + self.setup.lease);
+            if let Some(reason) = reason {
+                self.check_an_end(known, take.first, end, reason, periods.peek().copied());
+            } else {
+                assert!(
+                    refused_at_boundary(&self.device.periods, &self.device.refused_after, end),
+                    "no refused callback at the interrupted boundary: {take:?}"
+                );
+            }
         }
         for period in periods {
             assert_eq!(period.capture, Capture::NoTake, "{period:?}");
@@ -212,8 +257,6 @@ impl Books {
         next: Option<&PeriodReport>,
     ) {
         let lease = self.setup.lease;
-        assert_ne!(armed.stopped, Some(Stop::Cancelled), "{armed:?}");
-        assert!(end <= first.max(armed.renewed_at) + lease, "{armed:?}");
         let is_right = match reason {
             End::Stopped => armed.stopped == Some(Stop::Ending),
             End::LeaseRanOut => {
@@ -387,8 +430,8 @@ impl fmt::Display for Tally {
         writeln!(
             formatter,
             "{} takes with {} gaps: {stopped} stopped, {lease} not renewed, \
-             {device} ended with the device",
-            self.takes, self.gaps
+             {device} ended with the device, {} interrupted by refused input",
+            self.takes, self.gaps, self.interrupted
         )?;
         let [killed, hung, ended] = self.deaths;
         let rest = self.workers.saturating_sub(killed + hung + ended);

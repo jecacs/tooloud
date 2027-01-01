@@ -13,6 +13,7 @@ flowchart TD
     Durable -->|No| Refuse[Do not admit input]
     Durable -->|Yes| Input[Device epoch and numbered inputs]
     Input --> Copy[Copy dry channel frames]
+    Input -->|Unresolved refused tail| Interrupted[Incomplete verified prefix]
     Copy --> Queue[Bounded capture queue]
     Copy --> DSP[Optional DSP handoff]
     Queue --> Writer[Checked writer thread]
@@ -26,7 +27,7 @@ Registration includes take and source identity, channels, format, source offsets
 **Implemented** in [A2a](../compatibility/a2a-dry-first-handoff.md): the way from the numbered inputs through the copy and the bounded queue to the reader of the queue. A synthetic device feeds the consumer used by the A5a writer.
 
 - Control arms a take with an identity and a selection of inputs. Before the first sample the reader learns the identity, the device epoch and its rate, the inputs and the first frame.
-- Every frame arrives once, in order, with its number and its bits unchanged, or it lies in a gap whose first frame and length the reader can state. A period is admitted whole or not at all.
+- Every accepted device frame arrives once with its number and bits unchanged or is covered by an exact gap. A period is admitted whole. A refused call supplies no verified extent. A subsequent accepted position can establish an interior gap, and a pending Stop is served on the next nonempty callback. An unresolved refused tail ends at the available prefix as an interruption.
 - Each read returns at most 4,096 frames regardless of the number of selected inputs.
 - A stop, a device that stops and a lease that control no longer renews each end the take with a reason of its own. A period ending exactly at the unextended lease bound belongs to the take and closes it. A period crossing the bound stays out. The end arrives also when the queue is full. The next take waits until the reader has released the one before.
 
@@ -36,7 +37,7 @@ The [generated-input checkpoint and commands](../../crates/capture/README.md) ex
 
 The [process-exit fixture](../compatibility/a5a-checked-writer.md#dry-recording-through-an-effect-process-exit) uses the handoff process adapter as a test dependency on 64-bit Unix. It passes a mapped region to the private preparation path. The ordinary recorder still creates its own local region. Process supervision and the writer barrier run outside the callback.
 
-The actual first frame arrives in `Began`. It anchors source and project positions before any range can be confirmed. The callback never touches files. The writer synchronizes each range of complete interleaved frames and its segment directory entry before publishing a matching sequenced checkpoint. It records gaps in device time without advancing the packed WAV offset. A closed marker follows checked finalization. A take with a gap remains incomplete even if its files closed successfully.
+The actual first frame arrives in `Began`. It anchors source and project positions before any range can be confirmed. The callback never touches files. The writer batches up to 4,096 contiguous frames beyond the device queue. It synchronizes the interleaved media and its directory entry before publishing a matching sequenced checkpoint. Gaps, segment boundaries and termination flush the pending range. Capture capacity follows the journal, recovered WAV and representable device/source/project boundaries. A known exceeded capacity surfaces the checked end in the report and leaves an interrupted journal after checked sealing. It records gaps in device time without advancing the packed WAV offset. A closed marker follows checked finalization. A take with a gap remains incomplete even if its files closed successfully. When the consumer reports a refused tail, the writer closes its descriptor, keeps checked ranges and leaves the journal without a closed marker.
 
 Cancellation before the first period produces no consumer event. The recorder owns the original A2a callback and lends access to its period method. Device closure therefore returns the callback to its own control endpoint before signaling quiescence. Once a take starts, a fault requests a stop and the consumer drains to the real end before release. A timeout cannot transfer custody.
 
@@ -84,7 +85,7 @@ stateDiagram-v2
     Writing --> Writing: Bounded short-write handling
     Writing --> Syncing: Complete frames written
     Syncing --> Writing: Confirm sync and advance checkpoint
-    Writing --> Incomplete: Queue gap, write error or stalled write
+    Writing --> Incomplete: Queue gap, refused tail or write failure
     Syncing --> Incomplete: Sync failure
     Writing --> Finalizing: Stop or lost desktop control
     Finalizing --> Closed: Final sync and close checked

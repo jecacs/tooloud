@@ -290,6 +290,7 @@ fn read(consumer: &mut Consumer, at_most: usize) -> News {
         },
         Some(Captured::Gap { first, frames }) => News::Gap { first, frames },
         Some(Captured::Ended { at, reason }) => News::Ended { at, reason },
+        Some(Captured::Interrupted { at }) => panic!("unexpected refusal at {at}"),
     }
 }
 

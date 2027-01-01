@@ -3,12 +3,12 @@ use std::io::{Seek, SeekFrom};
 use std::path::PathBuf;
 
 use crate::disk::{close, sync_directory, write_all};
-use crate::{Error, Finish, Point, Registration, Result, Store};
+use crate::{CapacityKind, Error, Finish, Point, Registration, Result, Store};
 
 use super::wav::{self, HEADER_BYTES};
 use super::{
-    Audio, Event, MAX_READ_FRAMES, MAX_RECORDS, Progress, Stats, checksum, end_frame,
-    progress_path, segment_path,
+    Audio, Event, MAX_READ_FRAMES, Progress, Stats, checksum, end_frame, progress_path,
+    segment_path,
 };
 
 pub(crate) struct Journal {
@@ -16,6 +16,8 @@ pub(crate) struct Journal {
     reg: Registration,
     dir: PathBuf,
     sequence: u64,
+    record_limit: u64,
+    wav_frame_limit: u64,
     digest: u32,
     origin: Option<u64>,
     next_device: Option<u64>,
@@ -31,17 +33,64 @@ struct Segment {
 
 impl Journal {
     pub(crate) fn new(store: Store, reg: Registration, dir: PathBuf) -> Self {
+        let record_limit = store.record_limit();
+        // Direct journal callers provide a validated registration, as does arm.
+        let wav_frame_limit = store.wav_frame_limit(&reg);
         Self {
             dir,
             store,
             reg,
             sequence: 0,
+            record_limit,
+            wav_frame_limit,
             digest: 0,
             origin: None,
             next_device: None,
             segment: None,
             stats: Stats::default(),
         }
+    }
+
+    pub(crate) fn checked_end(&self) -> Option<u64> {
+        self.next_device
+    }
+
+    pub(crate) fn checkpoint_room(
+        &self,
+        checkpoint: usize,
+    ) -> Result<std::result::Result<usize, CapacityKind>> {
+        if self.sequence >= self.record_limit - 1 {
+            return Ok(Err(CapacityKind::Journal));
+        }
+        let room = self.timeline_room()?;
+        if room == 0 {
+            return Ok(Err(CapacityKind::Timeline));
+        }
+        let wav_room = self.wav_frame_limit - self.stats.confirmed_frames;
+        if wav_room == 0 {
+            return Ok(Err(CapacityKind::RecoveredWav));
+        }
+        let used = self.segment.as_ref().map_or(0, |segment| segment.frames);
+        let segment_room = self.reg.segment_frames - (used % self.reg.segment_frames);
+        Ok(Ok((checkpoint as u64)
+            .min(room)
+            .min(wav_room)
+            .min(u64::from(segment_room)) as usize))
+    }
+
+    pub(crate) fn gap_limit(&self, frames: u64) -> Result<Option<CapacityKind>> {
+        if self.sequence >= self.record_limit - 1 {
+            return Ok(Some(CapacityKind::Journal));
+        }
+        Ok((frames > self.timeline_room()?).then_some(CapacityKind::Timeline))
+    }
+
+    fn timeline_room(&self) -> Result<u64> {
+        let origin = self.origin.ok_or(Error::Invalid("capture before origin"))?;
+        let end = self
+            .next_device
+            .ok_or(Error::Invalid("missing device progress"))?;
+        self.reg.timeline_room(origin, end)
     }
 
     pub(crate) fn begin(&mut self, first: u64) -> Result<()> {
@@ -73,12 +122,14 @@ impl Journal {
             .attempted_frames
             .checked_add(u64::from(count))
             .ok_or(Error::Invalid("capture frame overflow"))?;
-        wav::header(&self.reg, attempted)?;
+        if attempted > self.wav_frame_limit {
+            return Err(Error::Invalid("WAV exceeds RIFF limit"));
+        }
 
         let mut left = count;
         let mut samples = samples;
         while left > 0 {
-            if self.sequence >= MAX_RECORDS - 1 {
+            if self.sequence >= self.record_limit - 1 {
                 return Err(Error::Invalid("progress record limit"));
             }
             self.open_segment()?;
@@ -137,7 +188,7 @@ impl Journal {
 
     pub(crate) fn gap(&mut self, first: u64, frames: u64) -> Result<()> {
         let end = self.validate_span(first, frames)?;
-        if self.sequence >= MAX_RECORDS - 1 {
+        if self.sequence >= self.record_limit - 1 {
             return Err(Error::Invalid("progress record limit"));
         }
         self.publish(Event::Gap { first, frames })?;
@@ -182,7 +233,7 @@ impl Journal {
     }
 
     fn publish(&mut self, event: Event) -> Result<()> {
-        if self.sequence >= MAX_RECORDS {
+        if self.sequence >= self.record_limit {
             return Err(Error::Invalid("progress record limit"));
         }
         let kind = event.record();
@@ -231,7 +282,7 @@ impl Journal {
         Ok(())
     }
 
-    fn seal(&mut self) -> Result<()> {
+    pub(crate) fn seal(&mut self) -> Result<()> {
         let Some(mut segment) = self.segment.take() else {
             return Ok(());
         };

@@ -62,6 +62,10 @@ struct CommitHook {
 }
 
 impl Hooks for CommitHook {
+    fn checkpoint_frames(&self) -> usize {
+        256
+    }
+
     fn check(&self, point: Point) -> io::Result<()> {
         if point != Point::Committed(Record::Range) {
             return Ok(());

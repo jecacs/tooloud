@@ -76,6 +76,14 @@ pub(crate) fn is_media_stage(name: &str) -> bool {
         })
 }
 
+pub(super) fn is_stage_for(name: &str, record: &str) -> bool {
+    name.strip_prefix(".staged-")
+        .and_then(|name| name.strip_prefix(record))
+        .and_then(|suffix| suffix.strip_prefix('-'))
+        .and_then(decimal)
+        .is_some_and(|index| index < u64::from(MAX_STAGE_ATTEMPTS))
+}
+
 fn decimal(value: &str) -> Option<u64> {
     if value.is_empty()
         || (value.len() > 1 && value.starts_with('0'))

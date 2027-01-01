@@ -67,8 +67,8 @@ pub enum Report {
     Period(PeriodReport),
     /// The call had no frames. It changed nothing.
     Empty,
-    /// The adapter made a mistake. The call was refused whole and changed
-    /// nothing.
+    /// The call was refused whole. It advances neither the device clock nor
+    /// the exchange. A nonempty refusal can interrupt a rolling take.
     Refused(Fault),
 }
 
@@ -187,6 +187,9 @@ impl<R: Region, P: Pace> Callback<R, P> {
         let report = match self.examine(first, frames, input, output) {
             Err(fault) => {
                 self.desk.tally.refused.add(1);
+                if frames != 0 {
+                    self.recorder.refused(&self.tape);
+                }
                 Report::Refused(fault)
             }
             Ok(_) if frames == 0 => {

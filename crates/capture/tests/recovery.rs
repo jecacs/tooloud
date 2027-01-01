@@ -215,6 +215,8 @@ fn originals(directory: &Path) -> BTreeMap<String, Vec<u8>> {
         .filter_map(|entry| {
             let name = entry.file_name().into_string().unwrap();
             (name == "registration"
+                || name == "source-reservation"
+                || name.starts_with(".staged-source-reservation")
                 || name.starts_with("s-")
                 || name.starts_with("p-")
                 || name.starts_with(".staged-p-")

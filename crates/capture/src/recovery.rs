@@ -6,8 +6,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::disk::{DirectoryBudget, MEDIA_STAGE_FILE, MEDIA_STAGE_PREFIX};
-use crate::media::{self, Evidence, Status, Unverified};
+use crate::disk::{
+    DirectoryBudget, MAX_PAYLOAD, MEDIA_STAGE_FILE, MEDIA_STAGE_PREFIX, check_payload_size,
+};
+use crate::media::{
+    self, Evidence, Inspection, RecoveredIntegrity, RecoverySelection, Status, Unverified,
+};
 use crate::{Error, Point, Record, Registration, Result, Store};
 
 /// The result of reconciling one take under exclusive custody.
@@ -74,25 +78,58 @@ pub struct Receipt {
     pub generation: u64,
 }
 
+const MAX_REPAIR_INDEX: u8 = 4;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MediaRef {
     registration: Registration,
     generation: u64,
     digest: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repair: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection: Option<RecoverySelection>,
 }
 
 impl MediaRef {
-    fn new(registration: &Registration, evidence: &Evidence) -> Self {
+    fn new(registration: &Registration, evidence: &Evidence, repair: Option<u8>) -> Self {
         Self {
             registration: registration.clone(),
             generation: evidence.generation,
             digest: evidence.digest,
+            repair,
+            selection: None,
         }
     }
 
+    fn file_prefix(&self) -> String {
+        format!("recovered-{}-{:08x}", self.generation, self.digest)
+    }
+
     fn filename(&self) -> String {
-        format!("recovered-{}-{:08x}.wav", self.generation, self.digest)
+        let mut base = self.file_prefix();
+        if let Some(selection) = &self.selection
+            && !selection.full_copy
+        {
+            let mut checksum = crc32fast::Hasher::new();
+            for ordinal in &selection.omitted {
+                checksum.update(&ordinal.to_le_bytes());
+            }
+            base.push_str(&format!("-gap-{:08x}", checksum.finalize()));
+        }
+        match self.repair {
+            Some(index) => format!("{base}-{index}.wav"),
+            None => format!("{base}.wav"),
+        }
+    }
+
+    fn is_alternate(&self) -> bool {
+        self.repair.is_some()
+            || self
+                .selection
+                .as_ref()
+                .is_some_and(|selection| !selection.full_copy)
     }
 }
 
@@ -121,6 +158,8 @@ struct ReceiptObservation {
     uncertain_bytes: u64,
     unverified: Vec<Unverified>,
     damaged_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    original_losses: Vec<u16>,
 }
 
 impl ReceiptObservation {
@@ -131,16 +170,32 @@ impl ReceiptObservation {
             uncertain_bytes: evidence.uncertain_bytes,
             unverified: evidence.unverified.clone(),
             damaged_at: evidence.damaged_at,
+            original_losses: evidence
+                .original_losses
+                .iter()
+                .map(|loss| loss.sequence)
+                .collect(),
         }
     }
 
-    fn restore(&self, registration: &Registration, capture: &mut media::Verified) -> Result<()> {
+    fn restore(
+        &self,
+        registration: &Registration,
+        capture: &mut media::Verified,
+        selection: Option<&RecoverySelection>,
+    ) -> Result<()> {
         let invalid = || Error::Invalid("inconsistent receipt observation");
         if self.status != capture.status_at(self.damaged_at)
             || self
                 .damaged_at
                 .is_some_and(|at| at != capture.evidence.generation)
         {
+            return Err(invalid());
+        }
+        if let Some(selection) = selection {
+            return self.restore_selection(registration, capture, selection);
+        }
+        if !self.original_losses.is_empty() {
             return Err(invalid());
         }
         let evidence = &mut capture.evidence;
@@ -195,6 +250,58 @@ impl ReceiptObservation {
         evidence.damaged_at = self.damaged_at;
         Ok(())
     }
+    fn restore_selection(
+        &self,
+        registration: &Registration,
+        capture: &mut media::Verified,
+        selection: &RecoverySelection,
+    ) -> Result<()> {
+        let invalid = || Error::Invalid("inconsistent receipt observation");
+        if self.original_losses.is_empty()
+            || !self
+                .original_losses
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+            || (!selection.full_copy && self.original_losses != selection.omitted)
+            || u64::from(self.segments) > media::MAX_RECORDS
+            || self.unverified.len() > self.segments as usize
+        {
+            return Err(invalid());
+        }
+        let losses = capture.audio_losses(&self.original_losses)?;
+        let mut previous = None;
+        let mut bytes = 0_u64;
+        for tail in &self.unverified {
+            let frames = capture.structural_segment_frames(tail.segment);
+            let start = if tail.bytes.end < media::HEADER_BYTES {
+                0
+            } else {
+                media::HEADER_BYTES + frames * u64::from(registration.width())
+            };
+            if u64::from(tail.segment) >= media::MAX_RECORDS
+                || previous.is_some_and(|before| before >= tail.segment)
+                || tail.bytes.start != start
+                || tail.bytes.end <= start
+            {
+                return Err(invalid());
+            }
+            bytes = bytes
+                .checked_add(tail.bytes.end - start)
+                .ok_or_else(invalid)?;
+            previous = Some(tail.segment);
+        }
+        if bytes != self.uncertain_bytes {
+            return Err(invalid());
+        }
+        let evidence = &mut capture.evidence;
+        evidence.status = self.status;
+        evidence.segments = self.segments;
+        evidence.uncertain_bytes = self.uncertain_bytes;
+        evidence.unverified.clone_from(&self.unverified);
+        evidence.damaged_at = self.damaged_at;
+        evidence.original_losses = losses;
+        Ok(())
+    }
 }
 
 impl Decision {
@@ -215,6 +322,7 @@ impl Decision {
 
 struct Reconciled {
     offer: Offer,
+    media: MediaRef,
     initial: Option<Decision>,
     undo: Option<Decision>,
 }
@@ -266,7 +374,7 @@ impl Store {
     pub fn evidence(&self, take: u128) -> Result<Evidence> {
         let _custody = self.lock()?;
         let registration = self.registration(take)?;
-        let (capture, _) = media::inspect(self, &registration)?;
+        let (capture, _) = media::inspect_with(self, &registration, Inspection::Pending)?;
         Ok(capture.evidence)
     }
 
@@ -320,7 +428,7 @@ impl Store {
         if verified.initial.is_some() || choice == Choice::Undo {
             return Err(Error::Conflict);
         }
-        self.commit(offer, operation, choice, 1, None)
+        self.commit(&verified, operation, choice, 1, None)
     }
 
     /// Undo a specific committed attachment. The resulting unplaced disposition
@@ -352,7 +460,7 @@ impl Store {
             return Err(Error::Conflict);
         }
         self.commit(
-            &verified.offer,
+            &verified,
             operation,
             Choice::Undo,
             2,
@@ -375,55 +483,95 @@ impl Store {
 
     fn reconcile_take(&self, take: u128, may_recover: bool) -> Result<Observed> {
         let registration = self.registration(take)?;
-        let (mut capture, budget) = media::inspect(self, &registration)?;
         let dir = self.directory(take)?;
-        let media = MediaRef::new(&registration, &capture.evidence);
         let initial = self.decision(&dir, 1)?;
         let undo = self.decision(&dir, 2)?;
-        validate_decisions(&media, initial.as_ref(), undo.as_ref())?;
-        if !capture
-            .evidence
-            .extents
-            .iter()
-            .any(|extent| extent.file.is_some())
-        {
-            return if initial.is_none() {
-                Ok(Observed::Empty(capture.evidence))
+        validate_decisions(initial.as_ref(), undo.as_ref())?;
+        let accepted = initial.as_ref().map(|decision| &decision.media);
+        if accepted.is_some_and(|media| media.registration != registration) {
+            return Err(Error::Invalid("initial decision identity or generation"));
+        }
+        let repair = accepted.and_then(|media| media.repair);
+        if repair.is_some_and(|index| !(1..=MAX_REPAIR_INDEX).contains(&index)) {
+            return Err(Error::Invalid("invalid recovered media repair index"));
+        }
+        let selection = accepted.and_then(|media| media.selection.as_ref());
+        if let Some(selection) = selection {
+            selection.validate()?;
+        }
+        let mode = match (accepted, selection) {
+            (_, Some(selection)) if selection.full_copy => Inspection::FullCopy,
+            (_, Some(selection)) => Inspection::Frozen(&selection.omitted),
+            (Some(_), None) => Inspection::Prefix,
+            (None, None) => Inspection::Pending,
+        };
+        let (mut capture, budget) = if matches!(mode, Inspection::Prefix) {
+            media::inspect(self, &registration)?
+        } else {
+            media::inspect_with(self, &registration, mode)?
+        };
+        let mut media = MediaRef::new(&registration, &capture.evidence, repair);
+        media.selection = selection.cloned();
+        if accepted.is_some_and(|accepted| *accepted != media) {
+            return Err(Error::Invalid("initial decision identity or generation"));
+        }
+        if let Some(selection) = selection {
+            if selection.full_copy {
+                if !complete_generation(&capture.evidence) {
+                    return Err(Error::Invalid("incomplete journal for full recovered copy"));
+                }
             } else {
-                Err(Error::Invalid("decision refers to absent verified data"))
-            };
+                capture.audio_losses(&selection.omitted)?;
+            }
         }
 
-        let path = dir.join(media.filename());
-        let newly_recovered = !exists_as_file(&path)?;
-        if newly_recovered {
-            if !may_recover {
-                return Err(Error::Conflict);
+        let (media, path) = if initial.is_some() {
+            if !capture
+                .evidence
+                .extents
+                .iter()
+                .any(|extent| extent.file.is_some())
+            {
+                return Err(Error::Invalid("decision refers to absent verified data"));
             }
-            if initial.is_some() {
+            let path = dir.join(media.filename());
+            if !exists_as_file(&path)? {
                 return Err(Error::Invalid("decision refers to missing recovered media"));
             }
-            budget.require_recovery_headroom()?;
-            self.reconstruct(&dir, &registration, &capture, &path)?;
-        }
-        // After our link, an I/O failure leaves a visible publication whose
-        // verification is unconfirmed. Keep explicit integrity failures.
-        media::verify(self, &registration, &capture, &path).map_err(|error| match error {
-            Error::Io(_) if newly_recovered => {
-                Error::Unknown("published recovered media verification")
+            require_verified(media::verify(self, &registration, &capture, &path)?)?;
+            (media, path)
+        } else if let Some((selected, path, verified)) =
+            self.full_copy(&dir, &registration, &capture)?
+        {
+            capture = verified;
+            (selected, path)
+        } else {
+            if !capture
+                .evidence
+                .extents
+                .iter()
+                .any(|extent| extent.file.is_some())
+            {
+                return Ok(Observed::Empty(capture.evidence));
             }
-            error => error,
-        })?;
-        if newly_recovered {
-            self.hooks
-                .check(Point::Recovered)
-                .map_err(|_| Error::Unknown("recovered media acknowledgment"))?;
-        }
+            if !capture.evidence.original_losses.is_empty() {
+                media.selection = Some(RecoverySelection {
+                    omitted: capture
+                        .evidence
+                        .original_losses
+                        .iter()
+                        .map(|loss| loss.sequence)
+                        .collect(),
+                    full_copy: false,
+                });
+            }
+            self.pending_media(media, &dir, &capture, budget, may_recover)?
+        };
         if let Some(observation) = initial
             .as_ref()
             .and_then(|decision| decision.observation.as_ref())
         {
-            observation.restore(&registration, &mut capture)?;
+            observation.restore(&registration, &mut capture, media.selection.as_ref())?;
         }
         for decision in initial.iter().chain(&undo) {
             self.reconcile(&Self::decision_path(&dir, decision.generation))?;
@@ -434,9 +582,121 @@ impl Store {
                 evidence: capture.evidence,
                 path,
             },
+            media,
             initial,
             undo,
         })))
+    }
+
+    fn full_copy(
+        &self,
+        dir: &Path,
+        registration: &Registration,
+        observed: &media::Verified,
+    ) -> Result<Option<(MediaRef, PathBuf, media::Verified)>> {
+        if observed.evidence.original_losses.is_empty() || !complete_generation(&observed.evidence)
+        {
+            return Ok(None);
+        }
+        let (mut full, _) = media::inspect_with(self, registration, Inspection::FullCopy)?;
+        if !complete_generation(&full.evidence)
+            || (full.evidence.generation, full.evidence.digest)
+                != (observed.evidence.generation, observed.evidence.digest)
+        {
+            return Err(Error::Unknown(
+                "recovery journal changed during verification",
+            ));
+        }
+        full.evidence
+            .original_losses
+            .clone_from(&observed.evidence.original_losses);
+        let mut media = MediaRef::new(registration, &full.evidence, None);
+        media.selection = Some(RecoverySelection {
+            omitted: Vec::new(),
+            full_copy: true,
+        });
+        for repair in std::iter::once(None).chain((1..=MAX_REPAIR_INDEX).map(Some)) {
+            media.repair = repair;
+            let path = dir.join(media.filename());
+            if exists_as_file(&path)?
+                && matches!(
+                    media::verify(self, registration, &full, &path)?,
+                    RecoveredIntegrity::Verified
+                )
+            {
+                check_salvage_receipts(&media, &full.evidence, self.decision_payload_limit())?;
+                return Ok(Some((media, path, full)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn decision_payload_limit(&self) -> usize {
+        #[cfg(test)]
+        let limit = self.hooks.decision_payload_limit().min(MAX_PAYLOAD);
+        #[cfg(not(test))]
+        let limit = MAX_PAYLOAD;
+        limit
+    }
+
+    fn pending_media(
+        &self,
+        mut media: MediaRef,
+        dir: &Path,
+        capture: &media::Verified,
+        budget: DirectoryBudget,
+        may_recover: bool,
+    ) -> Result<(MediaRef, PathBuf)> {
+        let mut free = None;
+        let mut damage = None;
+        // The canonical name remains first. Reuse an existing verified
+        // alternative before filling a hole left by an outside change.
+        for repair in std::iter::once(None).chain((1..=MAX_REPAIR_INDEX).map(Some)) {
+            media.repair = repair;
+            let path = dir.join(media.filename());
+            if !exists_as_file(&path)? {
+                free.get_or_insert(repair);
+                continue;
+            }
+            match media::verify(self, &media.registration, capture, &path)? {
+                RecoveredIntegrity::Verified => {
+                    check_salvage_receipts(
+                        &media,
+                        &capture.evidence,
+                        self.decision_payload_limit(),
+                    )?;
+                    return Ok((media, path));
+                }
+                RecoveredIntegrity::Damaged(reason) => {
+                    damage.get_or_insert(reason);
+                }
+            }
+        }
+        if !may_recover {
+            return Err(damage.map_or(Error::Conflict, Error::Invalid));
+        }
+
+        media.repair = free.ok_or(Error::Invalid("recovered media repair limit"))?;
+        if media.is_alternate() {
+            require_repair_slot(dir, &media)?;
+        }
+        check_salvage_receipts(&media, &capture.evidence, self.decision_payload_limit())?;
+        let path = dir.join(media.filename());
+        budget.require_recovery_headroom()?;
+        self.reconstruct(dir, &media.registration, capture, &path)?;
+        // A visible new publication with failed verification I/O needs a
+        // fresh scan. A confirmed content failure is still an integrity error.
+        let integrity = media::verify(self, &media.registration, capture, &path).map_err(
+            |error| match error {
+                Error::Io(_) => Error::Unknown("published recovered media verification"),
+                error => error,
+            },
+        )?;
+        require_verified(integrity)?;
+        self.hooks
+            .check(Point::Recovered)
+            .map_err(|_| Error::Unknown("recovered media acknowledgment"))?;
+        Ok((media, path))
     }
 
     fn reconstruct(
@@ -460,16 +720,17 @@ impl Store {
 
     fn commit(
         &self,
-        offer: &Offer,
+        verified: &Reconciled,
         operation: u128,
         choice: Choice,
         generation: u64,
         parent: Option<u128>,
     ) -> Result<Receipt> {
+        let offer = &verified.offer;
         self.require_unused_operation(offer.registration.take, operation)?;
         let dir = self.directory(offer.registration.take)?;
         let decision = Decision {
-            media: MediaRef::new(&offer.registration, &offer.evidence),
+            media: verified.media.clone(),
             generation,
             operation,
             choice,
@@ -508,14 +769,68 @@ impl Store {
     }
 }
 
-fn validate_decisions(
-    media: &MediaRef,
-    initial: Option<&Decision>,
-    undo: Option<&Decision>,
-) -> Result<()> {
+fn complete_generation(evidence: &Evidence) -> bool {
+    matches!(evidence.status, Status::Closed { .. }) && evidence.damaged_at.is_none()
+}
+
+fn require_repair_slot(dir: &Path, media: &MediaRef) -> Result<()> {
+    let prefix = format!("{}-", media.file_prefix());
+    let mut existing = 0;
+    DirectoryBudget::read(dir, |entry| {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".wav"))
+        {
+            existing += 1;
+        }
+        Ok(())
+    })?;
+    if existing >= usize::from(MAX_REPAIR_INDEX) {
+        Err(Error::Invalid("recovered media repair limit"))
+    } else {
+        Ok(())
+    }
+}
+
+fn check_salvage_receipts(media: &MediaRef, evidence: &Evidence, limit: usize) -> Result<()> {
+    if media.selection.is_none() {
+        return Ok(());
+    }
+    let check = |decision: &Decision| {
+        check_payload_size(decision, limit)
+            .map_err(|_| Error::Invalid("recovery decision payload limit"))
+    };
+    for choice in [Choice::Attach, Choice::Unplace, Choice::Discard] {
+        check(&Decision {
+            media: media.clone(),
+            generation: 1,
+            operation: u128::MAX,
+            choice,
+            parent: None,
+            observation: Some(ReceiptObservation::new(evidence)),
+        })?;
+    }
+    check(&Decision {
+        media: media.clone(),
+        generation: 2,
+        operation: u128::MAX,
+        choice: Choice::Undo,
+        parent: Some(u128::MAX - 1),
+        observation: None,
+    })
+}
+
+fn require_verified(integrity: RecoveredIntegrity) -> Result<()> {
+    match integrity {
+        RecoveredIntegrity::Verified => Ok(()),
+        RecoveredIntegrity::Damaged(reason) => Err(Error::Invalid(reason)),
+    }
+}
+
+fn validate_decisions(initial: Option<&Decision>, undo: Option<&Decision>) -> Result<()> {
     if let Some(first) = initial
-        && (first.media != *media
-            || first.generation != 1
+        && (first.generation != 1
             || first.parent.is_some()
             || first.observation.is_none()
             || first.choice == Choice::Undo)
@@ -524,7 +839,7 @@ fn validate_decisions(
     }
     if let Some(undo) = undo {
         let first = initial.ok_or(Error::Invalid("undo has no attachment"))?;
-        if undo.media != *media
+        if undo.media != first.media
             || undo.generation != 2
             || undo.parent != Some(first.operation)
             || undo.operation == first.operation
@@ -577,5 +892,179 @@ impl Drop for MediaStage {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
         let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Finish, Format, Lineage, media::Journal, temp::Temp};
+
+    #[test]
+    fn oversized_salvage_observation_refuses_before_creating_a_wav_or_decision() {
+        let temp = Temp::new();
+        let reg = Registration {
+            lineage: Lineage::Unsaved(3),
+            take: 11,
+            source: 22,
+            epoch: 7,
+            rate: 48_000,
+            inputs: vec![0],
+            format: Format::Float32Le,
+            offset: 0,
+            placement: 0,
+            correction: 0,
+            segment_frames: 512,
+        };
+        let store = Store::new(temp.path(), reg.lineage);
+        let dir = store.directory(reg.take).unwrap();
+        let custody = store.register(&reg).unwrap();
+        let mut journal = Journal::new(store.clone(), reg.clone(), dir.clone());
+        journal.begin(0).unwrap();
+        journal.frames(0, 256, &[0.125; 256]).unwrap();
+        journal.finish(256, Finish::Stopped).unwrap();
+        drop(custody);
+        let _custody = store.lock().unwrap();
+        let (mut capture, budget) = media::inspect(&store, &reg).unwrap();
+        capture.evidence.unverified = (1..=30_000)
+            .map(|segment| Unverified {
+                segment,
+                bytes: 56..(1_000_000_000 + u64::from(segment)),
+            })
+            .collect();
+        capture.evidence.uncertain_bytes = capture
+            .evidence
+            .unverified
+            .iter()
+            .map(|tail| tail.bytes.end - tail.bytes.start)
+            .sum();
+        let mut reference = MediaRef::new(&reg, &capture.evidence, None);
+        reference.selection = Some(RecoverySelection {
+            omitted: vec![1],
+            full_copy: false,
+        });
+
+        let names = || -> std::collections::BTreeSet<_> {
+            fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect()
+        };
+        let original = names();
+        assert!(matches!(
+            store.pending_media(reference, &dir, &capture, budget, true),
+            Err(Error::Invalid("recovery decision payload limit"))
+        ));
+        assert_eq!(names(), original);
+    }
+
+    struct DecisionBudget(usize);
+
+    impl crate::Hooks for DecisionBudget {
+        fn decision_payload_limit(&self) -> usize {
+            self.0
+        }
+    }
+
+    fn salvage_fixture() -> (Temp, Store, Registration) {
+        let temp = Temp::new();
+        let reg = Registration {
+            lineage: Lineage::Unsaved(3),
+            take: 11,
+            source: 22,
+            epoch: 7,
+            rate: 48_000,
+            inputs: vec![0],
+            format: Format::Float32Le,
+            offset: 0,
+            placement: 0,
+            correction: 0,
+            segment_frames: 2,
+        };
+        let store = Store::new(temp.path(), reg.lineage);
+        let custody = store.register(&reg).unwrap();
+        let dir = store.directory(reg.take).unwrap();
+        let mut journal = Journal::new(store.clone(), reg.clone(), dir.clone());
+        journal.begin(0).unwrap();
+        journal.frames(0, 2, &[0.125, -0.5]).unwrap();
+        journal.frames(2, 2, &[0.25, 0.5]).unwrap();
+        journal.gap(4, 1).unwrap();
+        journal.frames(5, 2, &[0.75, -0.25]).unwrap();
+        journal.finish(7, Finish::Stopped).unwrap();
+        let original = dir.join("s-1.wav");
+        let mut damaged = fs::read(&original).unwrap();
+        damaged[56] ^= 1;
+        fs::write(original, damaged).unwrap();
+        drop(custody);
+        (temp, store, reg)
+    }
+
+    fn pending_offer(store: &Store, take: u128) -> Offer {
+        let Scan::Pending(offer) = store.scan(take).unwrap() else {
+            panic!("expected an offer for the surviving Audio records");
+        };
+        offer
+    }
+
+    #[test]
+    fn actual_salvage_receipts_fit_exact_budget_and_refuse_one_byte_less() {
+        let mut worst = 0;
+        for choice in [Choice::Attach, Choice::Unplace, Choice::Discard] {
+            let (_temp, store, reg) = salvage_fixture();
+            let offer = pending_offer(&store, reg.take);
+            let attached = store.decide(&offer, u128::MAX, choice).unwrap();
+            let dir = store.directory(reg.take).unwrap();
+            worst = worst.max(fs::read(dir.join("d-1")).unwrap().len() - 16);
+            if choice == Choice::Attach {
+                store.undo(&attached, u128::MAX - 1).unwrap();
+                worst = worst.max(fs::read(dir.join("d-2")).unwrap().len() - 16);
+            }
+        }
+
+        println!("Maximum persisted initial/Undo payload: {worst} bytes");
+
+        let (temp, store, reg) = salvage_fixture();
+        let dir = store.directory(reg.take).unwrap();
+        let inventory = || -> std::collections::BTreeMap<_, _> {
+            fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    (entry.file_name(), fs::read(entry.path()).unwrap())
+                })
+                .collect()
+        };
+        let before = inventory();
+        let short = Store::new(temp.path(), reg.lineage).with_hooks(DecisionBudget(worst - 1));
+        assert!(matches!(
+            short.scan(reg.take),
+            Err(Error::Invalid("recovery decision payload limit"))
+        ));
+        assert_eq!(inventory(), before);
+
+        let exact = Store::new(temp.path(), reg.lineage).with_hooks(DecisionBudget(worst));
+        let offer = pending_offer(&exact, reg.take);
+        assert_eq!(
+            offer
+                .evidence
+                .extents
+                .iter()
+                .map(|span| (span.device.clone(), span.file.clone()))
+                .collect::<Vec<_>>(),
+            [(0..2, Some(0..2)), (2..5, None), (5..7, Some(2..4))]
+        );
+        assert_eq!(offer.evidence.original_losses[0].device, 2..4);
+        let samples = [0.125_f32, -0.5, 0.75, -0.25];
+        let expected: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+        assert_eq!(fs::read(&offer.path).unwrap()[56..], expected);
+        let attached = exact.decide(&offer, u128::MAX, Choice::Attach).unwrap();
+        let undone = exact.undo(&attached, u128::MAX - 1).unwrap();
+        let reopened = Store::new(temp.path(), reg.lineage).with_hooks(DecisionBudget(worst));
+        assert_eq!(
+            reopened.decide(&offer, u128::MAX, Choice::Attach).unwrap(),
+            attached
+        );
+        assert_eq!(reopened.undo(&attached, u128::MAX - 1).unwrap(), undone);
+        assert_eq!(reopened.scan(reg.take).unwrap(), Scan::Resolved(undone));
     }
 }

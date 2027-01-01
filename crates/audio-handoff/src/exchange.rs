@@ -253,8 +253,8 @@ impl Exchange {
         let fits = offer.frames == block.frames;
         let slot = self.slot(round.region, offer).filter(|_| fits);
         let finite = slot.is_some_and(|slot| copy_finite(slot, block.output));
-        // The fence is read last, after the whole block. If the worker is not
-        // attached any more, nothing of it plays.
+        // Eligibility uses the generation observed here. Returned slot
+        // ownership protects the copied samples until the slot is offered again.
         if round.desk.current() != Some(generation) {
             self.discard(round, offer);
             return Output::Silent(Silence::Missed);

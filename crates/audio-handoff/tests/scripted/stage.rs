@@ -121,6 +121,9 @@ pub enum Heard {
         first: u64,
         frames: u64,
     },
+    Interrupted {
+        at: u64,
+    },
     Ended {
         at: u64,
         reason: End,
@@ -447,6 +450,7 @@ fn hear(captured: Captured<'_>) -> (Heard, usize) {
         }
         Captured::Gap { first, frames } => (Heard::Gap { first, frames }, 0),
         Captured::Ended { at, reason } => (Heard::Ended { at, reason }, 0),
+        Captured::Interrupted { at } => (Heard::Interrupted { at }, 0),
     }
 }
 

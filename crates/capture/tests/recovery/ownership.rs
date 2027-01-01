@@ -47,7 +47,9 @@ pub(super) fn verify_bound_root(path: &Path) {
         ))
     ));
     let b_registration = root_b.join("take-11/registration");
+    let b_reservation = root_b.join("take-11/source-reservation");
     let registration_bytes = fs::read(&b_registration).unwrap();
+    let reservation_bytes = fs::read(&b_reservation).unwrap();
     let b_scan = store_b.scan(reg.take).unwrap();
     assert!(matches!(&b_scan, Scan::NoVerifiedData(e) if e.status == Status::Interrupted));
 
@@ -82,7 +84,13 @@ pub(super) fn verify_bound_root(path: &Path) {
     assert_eq!(reopen.scan(reg.take).unwrap(), Scan::Resolved(attached));
     assert_eq!(store_b.scan(reg.take).unwrap(), b_scan);
     assert_eq!(fs::read(b_registration).unwrap(), registration_bytes);
-    assert_eq!(fs::read_dir(root_b.join("take-11")).unwrap().count(), 1);
+    assert_eq!(fs::read(b_reservation).unwrap(), reservation_bytes);
+    let mut names: Vec<_> = fs::read_dir(root_b.join("take-11"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["registration", "source-reservation"]);
 }
 
 #[test]

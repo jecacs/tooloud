@@ -419,9 +419,14 @@ fn record_the_last_frames(lease: u64, renew: bool, reason: End) {
     stage.stop_device();
     stage.world().read_all();
     let bits = vec![0.5_f32.to_bits(); 512];
+    let terminal = if renew {
+        Heard::Interrupted { at: u64::MAX }
+    } else {
+        ended(u64::MAX, reason)
+    };
     assert_eq!(
         stage.world().heard[1..],
-        [Heard::Frames { first, bits }, ended(u64::MAX, reason)]
+        [Heard::Frames { first, bits }, terminal]
     );
 }
 
@@ -770,4 +775,31 @@ fn without_a_take_there_is_nothing_to_renew_stop_or_release() {
     assert_eq!(stage.control(Control::renew), Err(NoTake));
     assert_eq!(stage.control(Control::stop), Err(NoTake));
     assert!(!stage.world().release());
+}
+
+#[test]
+fn a_refused_tail_serves_the_pending_stop_without_changing_device_time() {
+    for mode in [SAME_PERIOD, Mode::OnePeriodLater] {
+        let mut stage = rolling(fixture(mode));
+        stage.play(256);
+        let refuse = |stage: &mut Stage| {
+            let call = stage.call(256, 256, vec![vec![0.5; 256]; 6], vec![vec![1.0; 255]; 2]);
+            assert_eq!(call.report, Report::Refused(Fault::Buffers));
+            assert!(call.is_silent());
+        };
+        refuse(&mut stage);
+        assert_eq!(stop(&stage), Stop::Ending);
+        refuse(&mut stage);
+        assert_eq!(stage.control(|control| control.position()), 256);
+        stage.world().read_all();
+        assert_eq!(
+            stage.world().heard,
+            [
+                began(T1, &[0, 1], 0),
+                frames(&[1, 2], 0..256),
+                Heard::Interrupted { at: 256 }
+            ]
+        );
+        assert!(stage.world().release());
+    }
 }

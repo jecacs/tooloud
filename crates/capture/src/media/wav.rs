@@ -2,6 +2,10 @@ use crate::{Error, Registration, Result};
 
 pub(crate) const HEADER_BYTES: u64 = 56;
 
+pub(crate) fn max_frames(reg: &Registration) -> u64 {
+    u64::from(u32::MAX - 48) / u64::from(reg.width())
+}
+
 /// RIFF/WAVE with a fixed 16-byte fmt chunk, a four-byte fact chunk and
 /// interleaved little-endian IEEE float32 data. All chunks are word aligned.
 pub(super) fn header(reg: &Registration, frames: u64) -> Result<[u8; HEADER_BYTES as usize]> {

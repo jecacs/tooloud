@@ -38,6 +38,59 @@ fn names(dir: &Path) -> BTreeSet<OsString> {
 }
 
 #[test]
+fn an_alternate_recovered_wav_survives_exit_while_its_stage_is_linked() {
+    let fixture = Temp::new();
+    let path = fixture.path();
+    fs::create_dir(path.join("store")).unwrap();
+    let store = open_store(path);
+    let reg = registration();
+    let take = reg.take;
+    let mut recorder = Recorder::prepare(setup()).unwrap();
+    recorder.arm(&store, reg, PERIOD).unwrap();
+    assert_eq!(present(&mut recorder, 0, PERIOD), Capture::Admitted);
+    recorder.stop().unwrap();
+    recorder.close();
+    assert!(recorder.join().unwrap().is_complete());
+    drop(recorder);
+
+    let canonical = pending(&store);
+    let audio = fs::read(&canonical.path).unwrap();
+    let mut damaged = audio.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&canonical.path, &damaged).unwrap();
+    let dir = take_path(path);
+    let before = names(&dir);
+    let originals_before = originals(path);
+
+    let mut child = process::ChildFixture::spawn(path, "repair-link", "recovered-linked");
+    child.reached(CUT);
+    assert!(matches!(store.scan(take), Err(Error::Busy)));
+    let both = names(&dir);
+    let added: Vec<_> = both
+        .difference(&before)
+        .map(|name| dir.join(name))
+        .collect();
+    let [stage, repaired] = added.as_slice() else {
+        panic!("one new stage and one new WAV: {added:?}");
+    };
+    let linked = fs::metadata(repaired).unwrap();
+    let staged = fs::metadata(stage.join("recovered.wav")).unwrap();
+    assert_eq!(linked.nlink(), 2);
+    assert_eq!((linked.dev(), linked.ino()), (staged.dev(), staged.ino()));
+    child.resume_at_cut();
+
+    let recovered = pending(&open_store(path));
+    assert_eq!(&recovered.path, repaired);
+    assert_eq!(pending(&open_store(path)), recovered);
+    assert_eq!(recovered.evidence, canonical.evidence);
+    assert_eq!(fs::read(repaired).unwrap(), audio);
+    check_markers(&audio, 0, PERIOD);
+    assert_eq!(fs::read(canonical.path).unwrap(), damaged);
+    assert_eq!(originals(path), originals_before);
+    assert_eq!(names(&dir), both);
+}
+
+#[test]
 #[ignore = "uses the full recovery directory budget; run separately on a guarded fixture volume"]
 fn recovered_media_needs_two_names_and_reopens_at_the_limit_after_exit() {
     const LIMIT: usize = 131_080;
@@ -57,8 +110,9 @@ fn recovered_media_needs_two_names_and_reopens_at_the_limit_after_exit() {
 
     let dir = take_path(path);
     let original = originals(path);
-    assert_eq!(names(&dir).len(), 5);
-    for index in 5..LIMIT - 2 {
+    let used = names(&dir).len();
+    assert_eq!(used, 6);
+    for index in used..LIMIT - 2 {
         File::create_new(dir.join(format!(".fixture-padding-{index}"))).unwrap();
     }
     let spare = dir.join(".fixture-padding-spare");

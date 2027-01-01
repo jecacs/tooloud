@@ -13,7 +13,7 @@ use librecompose_audio_handoff::{
 };
 
 use crate::disk::Custody;
-use crate::media::{Journal, Stats};
+use crate::media::{Journal, MAX_READ_FRAMES, Stats};
 use crate::{Error, Finish, Point, Registration, Result, Store};
 
 #[cfg(not(test))]
@@ -22,7 +22,6 @@ type DeviceRegion = Arc<SharedRegion>;
 type DeviceRegion = Arc<dyn librecompose_audio_handoff::Region + Send + Sync>;
 type A2aCallback = Callback<DeviceRegion, Polling>;
 
-const MAX_READ: usize = 4096;
 const IDLE_POLL: Duration = Duration::from_micros(100);
 const REPORT_WAIT: Duration = Duration::from_secs(5);
 
@@ -61,13 +60,32 @@ impl DeviceCallback<'_> {
     }
 }
 
+/// Which checked bound limits a take.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CapacityKind {
+    Journal,
+    RecoveredWav,
+    Timeline,
+}
+
+/// An exclusive device boundary at which the writer stopped confirming data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureLimit {
+    pub at: u64,
+    pub kind: CapacityKind,
+}
+
 /// What the writer observed and could confirm for a take.
 #[derive(Debug)]
 pub struct Report {
     /// Actual first device frame, if the consumer heard a start.
     pub origin: Option<u64>,
-    /// Exclusive device end and A2a reason. Absent for pre-start cancellation.
+    /// Exclusive device end and A2a reason for an ordinary end.
     pub end: Option<(u64, Finish)>,
+    /// Last accepted device position when a refused input tail interrupted the take.
+    pub interrupted_at: Option<u64>,
+    /// A known checked capacity limit. Recovery keeps the verified prefix interrupted.
+    pub limit: Option<CaptureLimit>,
     /// Frame and byte accounting, including writes without a confirmed record.
     pub stats: Stats,
     /// Number of exact gaps reported by A2a.
@@ -77,12 +95,12 @@ pub struct Report {
     /// Number of missing device frames reported by A2a.
     pub gap_frames: u64,
     /// Device ranges received from the queue but left without an acknowledged
-    /// checkpoint after a writer fault. Recovery may confirm a surviving
-    /// generation for a prefix of these ranges.
+    /// checkpoint after a writer fault or known capacity limit. Recovery may
+    /// confirm a surviving generation for a prefix of these ranges.
     pub discarded: Vec<Range<u64>>,
     /// First fault or uncertain acknowledgment.
     pub error: Option<Error>,
-    /// Additional error from closing after a prior fault.
+    /// Additional error from closing after a fault or known capacity limit.
     pub cleanup_error: Option<Error>,
 }
 
@@ -112,6 +130,7 @@ struct Take {
     directory: PathBuf,
     registration: Registration,
     read_frames: usize,
+    checkpoint_frames: usize,
     signal: Arc<Signal>,
     reply: Sender<Report>,
 }
@@ -207,7 +226,7 @@ impl Recorder {
                     .is_some_and(|writer| !writer.is_finished())
             })
             .ok_or(Error::Invalid("writer is unavailable"))?;
-        if !(1..=MAX_READ).contains(&read_frames) {
+        if !(1..=MAX_READ_FRAMES).contains(&read_frames) {
             return Err(Error::Invalid("consumer read size is outside 1..=4096"));
         }
         if reg.epoch != self.setup.epoch.0 || reg.rate != self.setup.rate {
@@ -215,6 +234,7 @@ impl Recorder {
                 "registration differs from device preparation",
             ));
         }
+        let checkpoint_frames = store.checkpoint_frames()?;
         let directory = store.directory(reg.take)?;
         let custody = store.register(&reg)?;
         store
@@ -234,6 +254,7 @@ impl Recorder {
             directory,
             registration: reg,
             read_frames,
+            checkpoint_frames,
             signal: Arc::clone(&signal),
             reply,
         };
@@ -348,12 +369,67 @@ fn discard(report: &mut Report, range: Range<u64>) {
     }
 }
 
+struct Checkpoint {
+    first: u64,
+    frames: usize,
+    samples: Vec<f32>,
+}
+
+impl Checkpoint {
+    fn new(capacity: usize) -> Self {
+        Self {
+            first: 0,
+            frames: 0,
+            samples: Vec::with_capacity(capacity),
+        }
+    }
+
+    fn add(&mut self, frames: librecompose_audio_handoff::Frames<'_>) {
+        if self.frames == 0 {
+            self.first = frames.first;
+        }
+        self.frames += frames.count();
+        self.samples.extend_from_slice(frames.samples);
+    }
+
+    fn flush(&mut self, journal: &mut Journal) -> Result<()> {
+        if self.frames != 0 {
+            journal.frames(self.first, self.frames, &self.samples)?;
+            self.frames = 0;
+            self.samples.clear();
+        }
+        Ok(())
+    }
+
+    fn account_unconfirmed(&mut self, report: &mut Report) {
+        discard(report, self.first..self.first + self.frames as u64);
+        self.frames = 0;
+        self.samples.clear();
+    }
+}
+
+fn reached_limit(
+    report: &mut Report,
+    shared: &Mutex<Control<DeviceRegion>>,
+    signal: &Signal,
+    journal: &Journal,
+    kind: CapacityKind,
+) {
+    if let Some(at) = journal.checked_end() {
+        report.limit = Some(CaptureLimit { at, kind });
+    }
+    let _ = stop(shared, signal);
+}
+
 fn drain(consumer: &mut Consumer, shared: &Mutex<Control<DeviceRegion>>, take: &Take) -> Report {
     let reg = &take.registration;
     let mut journal = Journal::new(take.store.clone(), reg.clone(), take.directory.clone());
+    let mut pending = Checkpoint::new(take.checkpoint_frames * reg.inputs.len());
     let mut report = Report {
         origin: None,
         end: None,
+        interrupted_at: None,
+        limit: None,
         stats: journal.stats(),
         gap_events: 0,
         gaps: Vec::new(),
@@ -371,7 +447,25 @@ fn drain(consumer: &mut Consumer, shared: &Mutex<Control<DeviceRegion>>, take: &
         // Acquire the proof before reading. An earlier empty read could have
         // raced with the callback publishing Began and its real end.
         let quiescent = take.signal.quiescent.load(Ordering::Acquire);
-        match consumer.read(take.read_frames) {
+        let room = if report.origin.is_some() && report.error.is_none() && report.limit.is_none() {
+            match journal.checkpoint_room(take.checkpoint_frames) {
+                Ok(room) => Some(room),
+                Err(error) => {
+                    fail(&mut report, shared, &take.signal, error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let read = match room {
+            Some(Ok(room)) => take.read_frames.min(room - pending.frames),
+            // Gaps and terminal events have priority over frame reads. Read a
+            // single frame only to prove that capacity actually excluded input.
+            Some(Err(_)) => 1,
+            None => take.read_frames,
+        };
+        match consumer.read(read) {
             Some(Captured::Began(start)) => {
                 report.origin = Some(start.first);
                 let result = if start.take != TakeId(reg.take)
@@ -389,47 +483,87 @@ fn drain(consumer: &mut Consumer, shared: &Mutex<Control<DeviceRegion>>, take: &
                     fail(&mut report, shared, &take.signal, error);
                 }
             }
-            Some(Captured::Frames(frames)) => {
-                let count = frames.count();
-                let first = frames.first;
-                let confirmed_before = journal.stats().confirmed_frames;
-                if report.error.is_none()
-                    && let Err(error) = journal.frames(first, count, frames.samples)
-                {
-                    fail(&mut report, shared, &take.signal, error);
+            Some(Captured::Frames(frames)) => match room {
+                Some(Ok(room)) => {
+                    pending.add(frames);
+                    if pending.frames == room
+                        && let Err(error) = pending.flush(&mut journal)
+                    {
+                        fail(&mut report, shared, &take.signal, error);
+                        pending.account_unconfirmed(&mut report);
+                    }
                 }
-                if report.error.is_some() {
-                    let confirmed = journal.stats().confirmed_frames - confirmed_before;
-                    // A2a publishes complete numbered periods after checking
-                    // their exclusive end, and Journal confirms only a prefix.
-                    discard(&mut report, first + confirmed..first + count as u64);
+                Some(Err(kind)) => {
+                    reached_limit(&mut report, shared, &take.signal, &journal, kind);
+                    discard(
+                        &mut report,
+                        frames.first..frames.first + frames.count() as u64,
+                    );
                 }
-            }
+                None => {
+                    pending.account_unconfirmed(&mut report);
+                    discard(
+                        &mut report,
+                        frames.first..frames.first + frames.count() as u64,
+                    );
+                }
+            },
             Some(Captured::Gap { first, frames }) => {
                 report.gap_events += 1;
                 report.gap_frames += frames;
                 report.gaps.push(first..first + frames);
-                if report.error.is_none()
-                    && let Err(error) = journal.gap(first, frames)
-                {
-                    fail(&mut report, shared, &take.signal, error);
+                if report.error.is_none() && report.limit.is_none() {
+                    let result = pending
+                        .flush(&mut journal)
+                        .and_then(|()| journal.gap_limit(frames));
+                    match result {
+                        Ok(Some(kind)) => {
+                            reached_limit(&mut report, shared, &take.signal, &journal, kind)
+                        }
+                        Ok(None) => {
+                            if let Err(error) = journal.gap(first, frames) {
+                                fail(&mut report, shared, &take.signal, error);
+                            }
+                        }
+                        Err(error) => fail(&mut report, shared, &take.signal, error),
+                    }
+                }
+                if report.error.is_some() {
+                    pending.account_unconfirmed(&mut report);
                 }
             }
             Some(Captured::Ended { at, reason }) => {
-                let reason = reason.into();
-                report.end = Some((at, reason));
-                if report.error.is_none()
-                    && let Err(error) = journal.finish(at, reason)
-                {
-                    report.error = Some(error);
+                if report.limit.is_none() {
+                    let reason = reason.into();
+                    report.end = Some((at, reason));
+                    if report.error.is_none()
+                        && let Err(error) = pending
+                            .flush(&mut journal)
+                            .and_then(|()| journal.finish(at, reason))
+                    {
+                        report.error = Some(error);
+                    }
+                } else if let Err(error) = journal.seal() {
+                    report.cleanup_error = Some(error);
                 }
                 if report.error.is_some() {
-                    report.cleanup_error = journal.abort().err();
+                    pending.account_unconfirmed(&mut report);
+                    report.cleanup_error = journal.abort().err().or(report.cleanup_error);
                 }
-                if !consumer.release() {
-                    report
-                        .error
-                        .get_or_insert(Error::Unknown("consumer release failed"));
+                break;
+            }
+            Some(Captured::Interrupted { at }) => {
+                if report.limit.is_none() {
+                    report.interrupted_at = Some(at);
+                    if report.error.is_none()
+                        && let Err(error) = pending.flush(&mut journal)
+                    {
+                        report.error = Some(error);
+                    }
+                    pending.account_unconfirmed(&mut report);
+                    report.cleanup_error = journal.abort().err();
+                } else {
+                    report.cleanup_error = journal.seal().err();
                 }
                 break;
             }
@@ -444,6 +578,13 @@ fn drain(consumer: &mut Consumer, shared: &Mutex<Control<DeviceRegion>>, take: &
             }
             None => thread::sleep(IDLE_POLL),
         }
+    }
+    if (report.end.is_some() || report.interrupted_at.is_some() || report.limit.is_some())
+        && !consumer.release()
+    {
+        report
+            .error
+            .get_or_insert(Error::Unknown("consumer release failed"));
     }
     report.stats = journal.stats();
     report

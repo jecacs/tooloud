@@ -243,6 +243,7 @@ fn a_hung_thread_is_not_waited_for_and_keeps_its_slot_for_good() {
             Captured::Began(_) => {}
             Captured::Frames(piece) => frames += piece.count(),
             Captured::Gap { .. } => panic!("the take has a gap: {captured:?}"),
+            Captured::Interrupted { at } => panic!("unexpected refusal at {at}"),
             Captured::Ended { at, reason } => ended = Some((at, reason)),
         }
     }

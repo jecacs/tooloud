@@ -57,7 +57,7 @@ The diagram shows the mode “same period”. In the delayed mode the callback r
 | Rule | Where it is |
 |---|---|
 | Who has a slot is one word that names the offer. It changes in one step. | [`slot.rs`](../../crates/audio-handoff/src/slot.rs) |
-| A block plays only if the current worker made it for this offer, in time, with this length and with finite samples. The current generation is read last. | [`exchange.rs`](../../crates/audio-handoff/src/exchange.rs) |
+| A block plays only if the current worker made it for this offer, in time, with this length and with finite samples. Acceptance checks the observed generation. Returned ownership protects the sample copy. | [`exchange.rs`](../../crates/audio-handoff/src/exchange.rs) |
 | A late worker keeps its slot until it gives it back or is proven to be gone. | [`exchange.rs`](../../crates/audio-handoff/src/exchange.rs) |
 | Nothing a worker writes is used as an index or a length. | [`region.rs`](../../crates/audio-handoff/src/region.rs) |
 | What a worker left without an answer adds up in frames until it counts as hung. | [`hang.rs`](../../crates/audio-handoff/src/hang.rs) |

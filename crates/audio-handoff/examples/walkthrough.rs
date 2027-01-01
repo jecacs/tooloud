@@ -104,6 +104,9 @@ fn print(title: &str, run: &Run) {
             }
             Heard::Gap { first, frames } => println!("  a gap of {frames} frames from {first}"),
             Heard::Ended { at, reason } => println!("It ended at frame {at}: {reason:?}."),
+            Heard::Interrupted { at } => {
+                println!("Input was refused at the boundary before frame {at}.")
+            }
         }
     }
     println!();

@@ -9,12 +9,14 @@ mod scan;
 mod wav;
 mod writer;
 
-pub(crate) use scan::{Verified, inspect, recover, verify};
-pub(crate) use wav::HEADER_BYTES;
+pub(crate) use scan::{
+    Inspection, RecoveredIntegrity, Verified, inspect, inspect_with, recover, verify,
+};
+pub(crate) use wav::{HEADER_BYTES, max_frames as wav_max_frames};
 pub(crate) use writer::Journal;
 
 pub(crate) const MAX_RECORDS: u64 = 65_536;
-const MAX_READ_FRAMES: usize = 4_096;
+pub(crate) const MAX_READ_FRAMES: usize = 4_096;
 
 /// Progress acknowledged by the writer before a fault or normal completion.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,6 +71,32 @@ pub struct Unverified {
     pub bytes: Range<u64>,
 }
 
+/// A journal Audio record whose original payload could not be verified.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginalLoss {
+    pub sequence: u16,
+    pub device: Range<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RecoverySelection {
+    pub(crate) omitted: Vec<u16>,
+    pub(crate) full_copy: bool,
+}
+
+impl RecoverySelection {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.full_copy == self.omitted.is_empty()
+            && self.omitted.windows(2).all(|pair| pair[0] < pair[1])
+        {
+            Ok(())
+        } else {
+            Err(Error::Invalid("invalid recovered media selection"))
+        }
+    }
+}
+
 /// Journal and media observed and reconciled under exclusive custody.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
@@ -82,13 +110,17 @@ pub struct Evidence {
     pub generation: u64,
     /// CRC of the last verified progress record, binding the prefix.
     pub digest: u32,
-    /// Physical bytes outside confirmed payloads. A complete 56-byte header
-    /// region is excluded even if malformed. A shorter fragment counts in full.
+    /// Physical bytes outside the checked media prefix or structural ranges.
+    /// A complete header is excluded. Checked ranges with damaged original
+    /// audio have their own entries in `original_losses`.
     pub uncertain_bytes: u64,
     /// Number of segment files observed.
     pub segments: u32,
     /// Exact byte extents left in the original segments.
     pub unverified: Vec<Unverified>,
+    /// Original audio losses, separate from ordinary device gaps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub original_losses: Vec<OriginalLoss>,
     /// Sequence where a published record or its media first failed validation.
     pub damaged_at: Option<u64>,
 }

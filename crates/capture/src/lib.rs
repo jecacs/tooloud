@@ -15,9 +15,9 @@ mod writer;
 #[path = "../tests/common/temp.rs"]
 mod temp;
 
-pub use media::{Evidence, Extent, Stats, Status, Unverified};
+pub use media::{Evidence, Extent, OriginalLoss, Stats, Status, Unverified};
 pub use recovery::{Choice, Disposition, Offer, Receipt, Scan};
-pub use writer::{DeviceCallback, Recorder, Report};
+pub use writer::{CapacityKind, CaptureLimit, DeviceCallback, Recorder, Report};
 
 use librecompose_audio_handoff::{ArmError, End};
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,11 @@ pub enum Error {
     Io(io::Error),
     Invalid(&'static str),
     Conflict,
+    /// An existing take's source reservation cannot be established.
+    SourceIdentityUnavailable {
+        take: u128,
+        reason: &'static str,
+    },
     Busy,
     Unknown(&'static str),
     Arm(ArmError),
@@ -45,6 +50,12 @@ impl fmt::Display for Error {
             Self::Io(error) => error.fmt(out),
             Self::Invalid(reason) => write!(out, "invalid capture: {reason}"),
             Self::Conflict => out.write_str("identity conflict or stale decision"),
+            Self::SourceIdentityUnavailable { take, reason } => {
+                write!(
+                    out,
+                    "source identity for take {take} is unavailable: {reason}"
+                )
+            }
             Self::Busy => out.write_str("capture store in use"),
             Self::Unknown(reason) => write!(out, "outcome uncertain: {reason}"),
             Self::Arm(error) => write!(out, "cannot arm take: {error}"),
@@ -130,6 +141,53 @@ impl Registration {
         Ok(())
     }
 
+    /// Maximum contiguous audio frames with default checked checkpoints.
+    /// This assumes a renewed lease, sufficient queue space and successful storage.
+    pub fn contiguous_capacity(&self, first: u64) -> Result<u64> {
+        self.validate()?;
+        self.capacity_for(
+            first,
+            media::MAX_READ_FRAMES,
+            media::MAX_RECORDS,
+            media::wav_max_frames(self),
+        )
+        .map(|capacity| capacity.frames)
+    }
+
+    fn capacity_for(
+        &self,
+        first: u64,
+        checkpoint_frames: usize,
+        record_limit: u64,
+        wav: u64,
+    ) -> Result<CapacityPreflight> {
+        let segment = u64::from(self.segment_frames);
+        let checkpoint = checkpoint_frames as u64;
+        let records = record_limit - 2;
+        let per_segment = segment.div_ceil(checkpoint);
+        let journal =
+            (records / per_segment) * segment + segment.min((records % per_segment) * checkpoint);
+        let timeline = self.timeline_room(first, first)?;
+        let (frames, kind) = if journal <= timeline && journal <= wav {
+            (journal, CapacityKind::Journal)
+        } else if timeline <= wav {
+            (timeline, CapacityKind::Timeline)
+        } else {
+            (wav, CapacityKind::RecoveredWav)
+        };
+        Ok(CapacityPreflight {
+            frames,
+            checkpoint_frames,
+            kind,
+        })
+    }
+
+    pub(crate) fn timeline_room(&self, origin: u64, next: u64) -> Result<u64> {
+        let (source, project) = self.position(origin, next)?;
+        let project_room = (i128::from(i64::MAX) - i128::from(project)) as u64;
+        Ok((u64::MAX - next).min(u64::MAX - source).min(project_room))
+    }
+
     /// Convert a device boundary to (original source frame, signed project frame).
     /// The duration includes gaps. A recovered file has its own packed offsets.
     ///
@@ -183,6 +241,17 @@ impl From<End> for Finish {
     }
 }
 
+/// Checked capacity for contiguous audio at a known first device frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CapacityPreflight {
+    /// Maximum contiguous audio frames within the active bounds.
+    pub frames: u64,
+    /// Checkpoint target before splitting for segments, gaps and boundaries.
+    pub checkpoint_frames: usize,
+    /// Tightest bound, with the writer's precedence when bounds tie.
+    pub kind: CapacityKind,
+}
+
 /// A handle to a disposable store of up to 32 takes. Each operation acquires
 /// custody anew. The small cap bounds a scan returning all extent maps at once.
 #[derive(Clone)]
@@ -193,6 +262,46 @@ pub struct Store {
 }
 
 impl Store {
+    /// Calculate contiguous capacity using the same checkpoint and storage
+    /// settings as this store's writer. Use the actual first device frame for
+    /// device headroom. The result assumes renewal, queue space and successful I/O.
+    pub fn contiguous_capacity(&self, reg: &Registration, first: u64) -> Result<CapacityPreflight> {
+        let checkpoint = self.checkpoint_frames()?;
+        reg.validate()?;
+        reg.capacity_for(
+            first,
+            checkpoint,
+            self.record_limit(),
+            self.wav_frame_limit(reg),
+        )
+    }
+
+    pub(crate) fn checkpoint_frames(&self) -> Result<usize> {
+        let frames = self.hooks.checkpoint_frames();
+        if !(1..=media::MAX_READ_FRAMES).contains(&frames) {
+            return Err(Error::Invalid("checkpoint size is outside 1..=4096"));
+        }
+        Ok(frames)
+    }
+
+    pub(crate) fn record_limit(&self) -> u64 {
+        #[cfg(test)]
+        {
+            let limit = self.hooks.record_limit();
+            assert!((3..=media::MAX_RECORDS).contains(&limit));
+            limit
+        }
+        #[cfg(not(test))]
+        media::MAX_RECORDS
+    }
+
+    pub(crate) fn wav_frame_limit(&self, reg: &Registration) -> u64 {
+        let limit = media::wav_max_frames(reg);
+        #[cfg(test)]
+        let limit = limit.min(self.hooks.wav_frame_limit());
+        limit
+    }
+
     /// Bind an existing directory, resolving relative and symlink spellings
     /// now. If resolution fails, later operations return that error.
     /// The caller keeps the private directory stable for the handle's lifetime.
@@ -228,6 +337,7 @@ impl Store {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Record {
     Registration,
+    SourceReservation,
     Origin,
     Range,
     Gap,
@@ -271,6 +381,26 @@ pub trait Hooks: Send + Sync {
     fn check(&self, _point: Point) -> io::Result<()> {
         Ok(())
     }
+    /// Target for fixture checkpoint scheduling. Ordinary stores use 4,096 frames.
+    fn checkpoint_frames(&self) -> usize {
+        media::MAX_READ_FRAMES
+    }
+
+    #[cfg(test)]
+    fn record_limit(&self) -> u64 {
+        media::MAX_RECORDS
+    }
+
+    #[cfg(test)]
+    fn wav_frame_limit(&self) -> u64 {
+        u64::MAX
+    }
+
+    #[cfg(test)]
+    fn decision_payload_limit(&self) -> usize {
+        disk::MAX_PAYLOAD
+    }
+
     /// Only original sample payloads pass through this call.
     fn write(&self, file: &mut File, data: &[u8]) -> io::Result<usize> {
         file.write(data)

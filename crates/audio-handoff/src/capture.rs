@@ -100,6 +100,9 @@ type Around<'a, T> = Chain<ChunksExact<'a, T>, ChunksExact<'a, T>>;
 /// No positive period starts here, so this value can claim the take's end.
 const LEASE_ENDED: u64 = u64::MAX;
 
+// Terminal reason used only on the private dry path.
+const INPUT_REFUSED: u64 = 4;
+
 enum LeaseDecision {
     Keep,
     KeepAndExpire,
@@ -298,6 +301,7 @@ struct Rolling {
     selected: usize,
     /// The end of the last period that was presented to the take.
     end: u64,
+    refused_tail: bool,
 }
 
 impl Recorder {
@@ -333,6 +337,7 @@ impl Recorder {
             }
         };
         rolling.end = end;
+        rolling.refused_tail = false;
         let selected = rolling.selected;
         let capture = if self.write(tape, first, selected, input) {
             Capture::Admitted
@@ -343,6 +348,20 @@ impl Recorder {
             self.finish(tape, End::LeaseRanOut);
         }
         capture
+    }
+
+    /// Records a refused nonempty call without inferring any device time.
+    pub(crate) fn refused(&mut self, tape: &Tape) {
+        let Some(rolling) = self.rolling.as_mut() else {
+            return;
+        };
+        // While this recorder is rolling, the sentinel can only be a Stop
+        // claimed by control. That Stop excludes the current input.
+        if tape.lease_from.load() == LEASE_ENDED {
+            self.finish(tape, End::Stopped);
+        } else {
+            rolling.refused_tail = true;
+        }
     }
 
     /// Starts an armed take with the period at `first`, unless control has
@@ -360,6 +379,7 @@ impl Recorder {
                 status: armed,
                 selected,
                 end: first,
+                refused_tail: false,
             });
         }
     }
@@ -368,7 +388,12 @@ impl Recorder {
     fn finish(&mut self, tape: &Tape, reason: End) {
         if let Some(rolling) = self.rolling.take() {
             tape.end.store(rolling.end);
-            tape.reason.store(reason as u64);
+            let reason = if rolling.refused_tail {
+                INPUT_REFUSED
+            } else {
+                reason as u64
+            };
+            tape.reason.store(reason);
             // Publishes the last period and the reason selected by the lease.
             tape.status.store(rolling.status.with(Phase::Ended).word());
         }
@@ -461,6 +486,11 @@ pub enum Captured<'a> {
         at: u64,
         /// Why it ended.
         reason: End,
+    },
+    /// The take ended with a refused input tail. Release it after reading.
+    Interrupted {
+        /// The last accepted exclusive boundary. The missing input has no known extent.
+        at: u64,
     },
 }
 
@@ -610,6 +640,7 @@ impl Consumer {
         let reason = match self.tape.reason.load() {
             1 => End::Stopped,
             2 => End::LeaseRanOut,
+            INPUT_REFUSED => return Some(Captured::Interrupted { at }),
             _ => End::DeviceStopped,
         };
         Some(Captured::Ended { at, reason })

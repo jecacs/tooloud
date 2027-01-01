@@ -36,6 +36,7 @@ pub struct TakeBook {
     pub next: u64,
     /// Where it ended, and why.
     pub ended: Option<(u64, End)>,
+    pub interrupted_at: Option<u64>,
 }
 
 impl Reader {
@@ -55,7 +56,11 @@ impl Reader {
                 None if is_over => return takes,
                 None => std::thread::sleep(Duration::from_micros(50)),
                 Some(Captured::Began(start)) => {
-                    assert!(takes.last().is_none_or(|take| take.ended.is_some()));
+                    assert!(
+                        takes.last().is_none_or(
+                            |take| take.ended.is_some() || take.interrupted_at.is_some()
+                        )
+                    );
                     takes.push(TakeBook {
                         take: start.take,
                         epoch: start.epoch,
@@ -66,6 +71,7 @@ impl Reader {
                         gaps: Vec::new(),
                         next: start.first,
                         ended: None,
+                        interrupted_at: None,
                     });
                 }
                 Some(captured) => {
@@ -84,6 +90,7 @@ impl TakeBook {
     /// Notes what came next, and returns whether that was the end.
     fn note(&mut self, captured: Captured<'_>, at_most: usize) -> bool {
         assert_eq!(self.ended, None);
+        assert_eq!(self.interrupted_at, None);
         match captured {
             Captured::Began(start) => panic!("{start:?} while {self:?} goes on"),
             Captured::Frames(frames) => {
@@ -105,6 +112,11 @@ impl TakeBook {
                 assert!(frames > 0);
                 self.next += frames;
                 self.gaps.push(first..self.next);
+            }
+            Captured::Interrupted { at } => {
+                assert_eq!(at, self.next, "every accepted frame arrived or is missing");
+                self.interrupted_at = Some(at);
+                return true;
             }
             Captured::Ended { at, reason } => {
                 assert_eq!(at, self.next, "every frame arrived or is missing");

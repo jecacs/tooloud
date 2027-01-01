@@ -33,9 +33,11 @@ fn a_byte_identical_neighbor_original_is_never_the_recovered_source() {
         fs::hard_link(&b_original, &offer.path).unwrap();
     };
 
+    let reopened = fixture.reopen();
+    let accepted_other = reopened.decide(&other, 901, Choice::Attach).unwrap();
+    assert_eq!(accepted_other.disposition, Disposition::Attached);
     place_alias();
     let before = names(&dir);
-    let reopened = fixture.reopen();
     assert!(matches!(
         reopened.scan(fixture.reg.take),
         Err(Error::Invalid("unexplained recovered media links"))
@@ -45,8 +47,6 @@ fn a_byte_identical_neighbor_original_is_never_the_recovered_source() {
         Err(Error::Invalid("unexplained recovered media links"))
     ));
     assert_eq!(names(&dir), before);
-    let accepted_other = reopened.decide(&other, 901, Choice::Attach).unwrap();
-    assert_eq!(accepted_other.disposition, Disposition::Attached);
 
     // Restore the separate WAV long enough to make a valid receipt, then
     // substitute the identical hard link again and try to replay it.

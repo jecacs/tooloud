@@ -270,6 +270,7 @@ impl Stage {
                     }
                 }
                 Captured::Gap { .. } => panic!("the take has a gap: {captured:?}"),
+                Captured::Interrupted { at } => panic!("unexpected refusal at {at}"),
                 Captured::Ended { at, reason } => {
                     assert_eq!((at, reason), (next, End::DeviceStopped));
                 }

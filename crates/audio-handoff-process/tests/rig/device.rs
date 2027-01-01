@@ -110,6 +110,7 @@ pub struct Book {
     /// Calls that were no periods: without frames, and refused.
     pub empty: u64,
     pub refused: u64,
+    pub refused_after: Vec<usize>,
     /// The first sample that was not what the report says.
     pub wrong: Option<Wrong>,
     /// How often the thread of the device allocated or freed anything, from
@@ -149,6 +150,7 @@ impl Device {
             trips: Vec::with_capacity(self.periods),
             empty: 0,
             refused: 0,
+            refused_after: Vec::with_capacity(self.periods),
             wrong: None,
             allocations: 0,
         };
@@ -263,6 +265,7 @@ impl Book {
         let report = callback.period(first, 64, &short, &mut output);
         assert_eq!(report, Report::Refused(Fault::Buffers));
         self.refused += 1;
+        self.refused_after.push(self.periods.len());
         for (channel, samples) in [left, right].iter().enumerate() {
             let sounds = |sample: &f32| sample.to_bits() != 0;
             if let Some(frame) = samples.iter().position(sounds) {

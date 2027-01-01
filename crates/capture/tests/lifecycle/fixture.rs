@@ -84,6 +84,7 @@ pub fn wait_fault(recorder: &Recorder) {
 pub struct Gate {
     point: Point,
     limit: usize,
+    checkpoint_frames: usize,
     checks: AtomicUsize,
     wait: Mutex<Receiver<()>>,
     entered: Sender<usize>,
@@ -97,6 +98,7 @@ impl Gate {
             Self {
                 point,
                 limit,
+                checkpoint_frames: 4096,
                 checks: AtomicUsize::new(0),
                 wait: Mutex::new(wait),
                 entered,
@@ -107,7 +109,18 @@ impl Gate {
     }
 }
 
+impl Gate {
+    pub fn with_checkpoint_frames(mut self, frames: usize) -> Self {
+        self.checkpoint_frames = frames;
+        self
+    }
+}
+
 impl Hooks for Gate {
+    fn checkpoint_frames(&self) -> usize {
+        self.checkpoint_frames
+    }
+
     fn check(&self, point: Point) -> io::Result<()> {
         if point == self.point {
             let at = self.checks.fetch_add(1, Ordering::Relaxed) + 1;

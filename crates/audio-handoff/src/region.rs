@@ -46,15 +46,16 @@ pub(crate) const SLOT_WORDS: usize = 16;
 /// The most slots an exchange may have. The callback looks at each of them in
 /// every period.
 const MAX_SLOTS: usize = 64;
-/// The most samples of a region or of a capture queue: 512 MB each.
+/// The cap on sample cells in a region or a capture queue. At the cap,
+/// four-byte cells use 512 MiB. Region words, queue frame numbers and other
+/// metadata are separate. At one input, the queue can add 1 GiB of frame numbers.
 pub(crate) const MAX_SAMPLES: usize = 1 << 27;
 
 /// A word through which one side hands something to another.
 ///
-/// Every access has the strongest ordering there is. Apple Silicon may let
-/// another core see two plain writes in either order. It may not reorder them
-/// around these accesses: whoever reads a value from a `Word` also sees
-/// everything that was written before the value was stored.
+/// These accesses are sequentially consistent. A reader acquiring a value
+/// published here also acquires the operations preceding its release. This
+/// does not impose a two-way barrier on surrounding relaxed accesses.
 ///
 /// It has the size and the alignment of eight bytes, and every value of them is
 /// valid. An adapter may lay it over memory that other processes write to.
@@ -83,8 +84,8 @@ impl Word {
 
 /// A sample as the bit pattern of an `f32`.
 ///
-/// Nothing orders these accesses by themselves. Whoever reads a sample has
-/// read, before it, the [`Word`] that its writer stored after it.
+/// Sample accesses are relaxed. The slot protocol publishes written samples
+/// with a release on a [`Word`] and acquires that publication before using them.
 ///
 /// It has the size and the alignment of four bytes, and every value of them is
 /// valid.

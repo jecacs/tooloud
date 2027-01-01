@@ -7,28 +7,53 @@ mod inventory;
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use nix::libc::{O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
-use crate::{Error, Hooks, Point, Record, Registration, Result, Store};
+use crate::{Error, Hooks, Lineage, Point, Record, Registration, Result, Store};
 
 pub(crate) use inventory::{DirectoryBudget, MEDIA_STAGE_FILE, MEDIA_STAGE_PREFIX, is_media_stage};
-use inventory::{MAX_STAGE_ATTEMPTS, is_decision_name};
+use inventory::{MAX_STAGE_ATTEMPTS, is_decision_name, is_stage_for};
 
 const LOCK: &str = ".capture.lock";
 const REGISTRATION: &str = "registration";
+const SOURCE_RESERVATION: &str = "source-reservation";
 const MAGIC: [u8; 4] = *b"A5AR";
 const VERSION: u32 = 1;
 const HEADER: usize = 16;
-const MAX_PAYLOAD: usize = 1 << 20;
+pub(crate) const MAX_PAYLOAD: usize = 1 << 20;
 // scan_all returns every extent map at once. Keep the aggregate bounded even
 // if each take has 65,536 alternating gap and media records.
 const MAX_TAKES: usize = 32;
 const MAX_INTERRUPTS: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceReservation {
+    take: u128,
+    lineage: Lineage,
+    source: u128,
+}
+
+impl From<&Registration> for SourceReservation {
+    fn from(registration: &Registration) -> Self {
+        Self {
+            take: registration.take,
+            lineage: registration.lineage,
+            source: registration.source,
+        }
+    }
+}
+
+enum ReservationRecord {
+    Missing,
+    Damaged,
+    Verified(SourceReservation),
+}
 
 /// One lock inode stays in place across operations and process exits.
 #[must_use]
@@ -82,14 +107,7 @@ impl Store {
             if take == reg.take {
                 return Err(Error::Conflict);
             }
-            // An uncommitted registration left no admissible take. Its
-            // directory still reserves its take ID.
-            let previous = match self.read_registration(take) {
-                Ok((_, previous)) => previous,
-                Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            if previous.source == reg.source {
+            if self.reserved_source(take)? == Some(reg.source) {
                 return Err(Error::Conflict);
             }
         }
@@ -103,7 +121,81 @@ impl Store {
         // registration record to be published in it.
         sync_directory(self.root()?)?;
         self.publish(&dir.join(REGISTRATION), Record::Registration, reg)?;
+        self.publish(
+            &dir.join(SOURCE_RESERVATION),
+            Record::SourceReservation,
+            &SourceReservation::from(reg),
+        )?;
         Ok(custody)
+    }
+
+    /// Establishes a peer's reservation for admission only. The canonical
+    /// registration is still required by every recovery and decision.
+    fn reserved_source(&self, take: u128) -> Result<Option<u128>> {
+        let unavailable = |reason| Error::SourceIdentityUnavailable { take, reason };
+        let at_take = |error| match error {
+            Error::Invalid(reason) => unavailable(reason),
+            error => error,
+        };
+        let dir = self.directory(take)?;
+        if !fs::symlink_metadata(&dir)?.is_dir() {
+            return Err(unavailable("invalid take directory"));
+        }
+        let registration = self
+            .reservation_record(&dir.join(REGISTRATION), |registration: Registration| {
+                registration.validate()?;
+                Ok(SourceReservation::from(&registration))
+            })
+            .map_err(at_take)?;
+        let witness_path = dir.join(SOURCE_RESERVATION);
+        let witness = if witness_present(&dir, &witness_path).map_err(at_take)? {
+            self.reservation_record(&witness_path, Ok)
+                .map_err(at_take)?
+        } else {
+            ReservationRecord::Missing
+        };
+        for record in [&registration, &witness] {
+            if let ReservationRecord::Verified(identity) = record
+                && (identity.take != take
+                    || identity.lineage != self.lineage
+                    || identity.source == take)
+            {
+                return Err(unavailable("published take or lineage identity disagrees"));
+            }
+        }
+        match (registration, witness) {
+            (ReservationRecord::Verified(a), ReservationRecord::Verified(b)) if a != b => {
+                Err(unavailable("registration and reservation disagree"))
+            }
+            (ReservationRecord::Verified(identity), _) => Ok(Some(identity.source)),
+            (_, ReservationRecord::Verified(identity)) => {
+                self.reconcile(&witness_path)?;
+                Ok(Some(identity.source))
+            }
+            (ReservationRecord::Missing, ReservationRecord::Missing)
+                if only_uncommitted_registration_stages(&dir)? =>
+            {
+                Ok(None)
+            }
+            _ => Err(unavailable("no verified source reservation")),
+        }
+    }
+
+    fn reservation_record<T: DeserializeOwned>(
+        &self,
+        path: &Path,
+        convert: impl FnOnce(T) -> Result<SourceReservation>,
+    ) -> Result<ReservationRecord> {
+        match self.read_record(path) {
+            Ok(value) => convert(value).map(ReservationRecord::Verified),
+            Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => {
+                Ok(ReservationRecord::Missing)
+            }
+            Err(Error::Invalid(
+                "record checksum mismatch" | "invalid record length" | "truncated file",
+            )) => Ok(ReservationRecord::Damaged),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn registration(&self, take: u128) -> Result<Registration> {
@@ -154,8 +246,7 @@ impl Store {
     /// Checksum and complete a staging file before exposing its immutable
     /// committed name. An error after the link leaves an unknown outcome.
     pub(crate) fn publish(&self, path: &Path, kind: Record, value: &impl Serialize) -> Result<()> {
-        let mut payload = Payload(Vec::new());
-        serde_json::to_writer(&mut payload, value)?;
+        let payload = encoded_payload(value)?;
         let size =
             u32::try_from(payload.0.len()).map_err(|_| Error::Invalid("record length overflow"))?;
         let mut header = [0; HEADER];
@@ -250,6 +341,52 @@ impl Store {
     }
 }
 
+fn witness_present(dir: &Path, path: &Path) -> Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Err(Error::Invalid("source reservation is not a regular file")),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.nlink() == 1 {
+        return Ok(true);
+    }
+    let mut matched = false;
+    if metadata.nlink() == 2 {
+        DirectoryBudget::read(dir, |entry| {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| is_stage_for(name, SOURCE_RESERVATION))
+                && entry.file_type()?.is_file()
+            {
+                let staged = entry.metadata()?;
+                matched |= (staged.dev(), staged.ino()) == (metadata.dev(), metadata.ino());
+            }
+            Ok(())
+        })?;
+    }
+    if matched {
+        Ok(true)
+    } else {
+        Err(Error::Invalid("unexplained source reservation links"))
+    }
+}
+
+fn only_uncommitted_registration_stages(dir: &Path) -> Result<bool> {
+    let mut only_stages = true;
+    DirectoryBudget::read(dir, |entry| {
+        only_stages &= entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| is_stage_for(name, REGISTRATION))
+            && entry.file_type()?.is_file()
+            && entry.metadata()?.nlink() == 1;
+        Ok(())
+    })?;
+    Ok(only_stages)
+}
+
 fn parent_directory(path: &Path) -> Result<&Path> {
     path.parent()
         .ok_or(Error::Invalid("record has no parent directory"))
@@ -290,6 +427,21 @@ fn create_stage(dir: &Path, name: &str) -> Result<(PathBuf, File)> {
         }
     }
     Err(Error::Invalid("too many abandoned record staging files"))
+}
+
+/// Use the same hard byte limit for pending validation and actual records.
+pub(crate) fn check_payload_size(value: &impl Serialize, limit: usize) -> Result<()> {
+    let encoded = encoded_payload(value)?;
+    if encoded.0.len() > limit {
+        return Err(Error::Invalid("record payload exceeds decision limit"));
+    }
+    Ok(())
+}
+
+fn encoded_payload(value: &impl Serialize) -> Result<Payload> {
+    let mut payload = Payload(Vec::new());
+    serde_json::to_writer(&mut payload, value)?;
+    Ok(payload)
 }
 
 struct Payload(Vec<u8>);
@@ -400,6 +552,165 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    #[test]
+    fn a_witness_left_after_unknown_acknowledgment_reserves_only_its_source() {
+        let temp = Temp::new();
+        let store = temp.store();
+        let registration = registration();
+        let uncertain = store
+            .clone()
+            .with_hooks(FailsAt(Point::Directory(Record::SourceReservation)));
+        assert!(matches!(
+            uncertain.register(&registration),
+            Err(Error::Unknown(_))
+        ));
+        let dir = store.directory(registration.take).unwrap();
+        let witness = dir.join(SOURCE_RESERVATION);
+        let stage = dir.join(".staged-source-reservation-0");
+        assert_eq!(fs::metadata(&witness).unwrap().nlink(), 2);
+        assert_eq!(
+            fs::metadata(&witness).unwrap().ino(),
+            fs::metadata(stage).unwrap().ino()
+        );
+        let registration_path = dir.join(REGISTRATION);
+        let mut damaged = fs::read(&registration_path).unwrap();
+        *damaged.last_mut().unwrap() ^= 1;
+        fs::write(&registration_path, &damaged).unwrap();
+
+        let mut next = Registration {
+            take: 100,
+            ..registration.clone()
+        };
+        assert!(matches!(store.register(&next), Err(Error::Conflict)));
+        next.source += 1;
+        let failed_reconcile = store.clone().with_hooks(FailsAt(Point::Reconcile));
+        assert!(matches!(
+            failed_reconcile.register(&next),
+            Err(Error::Unknown(_))
+        ));
+        assert!(!store.directory(next.take).unwrap().exists());
+        drop(store.register(&next).unwrap());
+        assert_eq!(fs::read(registration_path).unwrap(), damaged);
+        assert!(store.scan(registration.take).is_err());
+        assert!(matches!(
+            store.scan(next.take).unwrap(),
+            crate::Scan::NoVerifiedData(_)
+        ));
+    }
+
+    #[test]
+    fn a_legacy_registration_works_but_ambiguous_source_data_remains_blocked() {
+        let temp = Temp::new();
+        let store = temp.store();
+        let registration = registration();
+        let take = registration.take;
+        let dir = store.directory(take).unwrap();
+        fs::create_dir(&dir).unwrap();
+        let registration_path = dir.join(REGISTRATION);
+        // Produce the old shape with the existing envelope and no witness.
+        store
+            .publish(&registration_path, Record::Registration, &registration)
+            .unwrap();
+        let mut next = Registration {
+            take: 100,
+            ..registration
+        };
+        assert!(matches!(store.register(&next), Err(Error::Conflict)));
+        next.source += 1;
+
+        let mut damaged = fs::read(&registration_path).unwrap();
+        *damaged.last_mut().unwrap() ^= 1;
+        fs::write(&registration_path, &damaged).unwrap();
+        assert!(matches!(store.register(&next),
+            Err(Error::SourceIdentityUnavailable { take: blocked, .. }) if blocked == take));
+        assert!(!store.directory(next.take).unwrap().exists());
+        assert_eq!(fs::read(&registration_path).unwrap(), damaged);
+
+        fs::remove_file(registration_path).unwrap();
+        fs::write(dir.join("p-0"), b"an unresolved original record").unwrap();
+        assert!(matches!(store.register(&next),
+            Err(Error::SourceIdentityUnavailable { take: blocked, .. }) if blocked == take));
+        assert!(!store.directory(next.take).unwrap().exists());
+    }
+
+    #[test]
+    fn preflight_uses_the_same_exact_encoded_byte_ceiling_as_publication() {
+        let fits = "x".repeat(MAX_PAYLOAD - 2);
+        let too_large = "x".repeat(MAX_PAYLOAD - 1);
+        assert_eq!(encoded_payload(&fits).unwrap().0.len(), MAX_PAYLOAD);
+        check_payload_size(&fits, MAX_PAYLOAD).unwrap();
+        assert!(check_payload_size(&too_large, MAX_PAYLOAD).is_err());
+        let temp = Temp::new();
+        let store = temp.store();
+        assert!(
+            store
+                .publish(&temp.path().join("too-large"), Record::Range, &too_large)
+                .is_err()
+        );
+        assert!(!temp.path().join("too-large").exists());
+    }
+
+    #[test]
+    fn damaged_witness_is_only_tolerated_with_a_healthy_canonical_record() {
+        let temp = Temp::new();
+        let store = temp.store();
+        let registration = registration();
+        let take = registration.take;
+        drop(store.register(&registration).unwrap());
+        let dir = store.directory(take).unwrap();
+        let witness = dir.join(SOURCE_RESERVATION);
+        let mut damaged = fs::read(&witness).unwrap();
+        *damaged.last_mut().unwrap() ^= 1;
+        fs::write(&witness, &damaged).unwrap();
+        let mut next = Registration {
+            take: 100,
+            source: 900,
+            ..registration
+        };
+        drop(store.register(&next).unwrap());
+        next.take += 1;
+        next.source += 1;
+
+        fs::remove_file(dir.join(REGISTRATION)).unwrap();
+        assert!(matches!(store.register(&next),
+            Err(Error::SourceIdentityUnavailable { take: blocked, .. }) if blocked == take));
+        assert_eq!(fs::read(witness).unwrap(), damaged);
+        assert!(!store.directory(next.take).unwrap().exists());
+    }
+
+    #[test]
+    fn checked_source_disagreement_and_unexplained_hard_links_refuse_admission() {
+        let temp = Temp::new();
+        let store = temp.store();
+        let registration = registration();
+        let take = registration.take;
+        drop(store.register(&registration).unwrap());
+        let dir = store.directory(take).unwrap();
+        let witness = dir.join(SOURCE_RESERVATION);
+        let unrelated = dir.join("another-name");
+        let next = Registration {
+            take: 100,
+            source: 900,
+            ..registration.clone()
+        };
+        fs::hard_link(&witness, &unrelated).unwrap();
+        assert!(matches!(store.register(&next),
+            Err(Error::SourceIdentityUnavailable { take: blocked, .. }) if blocked == take));
+        fs::remove_file(unrelated).unwrap();
+
+        fs::remove_file(&witness).unwrap();
+        let reservation = SourceReservation {
+            source: 744,
+            ..SourceReservation::from(&registration)
+        };
+        store
+            .publish(&witness, Record::SourceReservation, &reservation)
+            .unwrap();
+        assert!(matches!(store.register(&next),
+            Err(Error::SourceIdentityUnavailable { take: blocked, .. }) if blocked == take));
+        assert!(!store.directory(next.take).unwrap().exists());
     }
 
     #[test]

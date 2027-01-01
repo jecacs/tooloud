@@ -33,6 +33,10 @@ struct Fault {
 }
 
 impl Hooks for Fault {
+    fn checkpoint_frames(&self) -> usize {
+        self.gate.checkpoint_frames()
+    }
+
     fn check(&self, point: Point) -> io::Result<()> {
         self.gate.check(point)?;
         if point == Point::MediaSync
@@ -77,7 +81,7 @@ fn exercise(failure: Failure, confirmed: u64, written: u64, calls: usize, uncert
     let (gate, arrived, release) = Gate::new(Point::MediaWrite, 2);
     let store = ordinary.clone().with_hooks(Fault {
         failure,
-        gate,
+        gate: gate.with_checkpoint_frames(256),
         write_from: 1,
         writes: Arc::clone(&writes),
         syncs: AtomicUsize::new(0),
@@ -211,7 +215,7 @@ fn failing_the_first_media_write_returns_an_explicit_empty_recovery() {
     let (gate, _, _) = Gate::new(Point::MediaWrite, 0);
     let store = ordinary.clone().with_hooks(Fault {
         failure: Failure::Zero,
-        gate,
+        gate: gate.with_checkpoint_frames(256),
         write_from: 0,
         writes: Arc::new(AtomicUsize::new(0)),
         syncs: AtomicUsize::new(0),
@@ -230,7 +234,7 @@ fn failing_the_first_media_write_returns_an_explicit_empty_recovery() {
 }
 
 #[test]
-fn failure_after_a_rollover_inside_one_read_discards_only_its_unconfirmed_suffix() {
+fn failure_flushing_the_next_segment_keeps_the_previous_checkpoint() {
     let temp = Temp::new();
     let mut reg = registration();
     let ordinary = Store::new(temp.path(), reg.lineage);
@@ -238,7 +242,7 @@ fn failure_after_a_rollover_inside_one_read_discards_only_its_unconfirmed_suffix
     let (gate, arrived, release) = Gate::new(Point::BeforeRead, 1);
     let store = ordinary.clone().with_hooks(Fault {
         failure: Failure::DiskFull,
-        gate,
+        gate: gate.with_checkpoint_frames(512),
         write_from: 1,
         writes: Arc::clone(&writes),
         syncs: AtomicUsize::new(0),
@@ -250,8 +254,8 @@ fn failure_after_a_rollover_inside_one_read_discards_only_its_unconfirmed_suffix
     for index in 0..3 {
         admit(&mut rec, index);
     }
+    assert_eq!(rec.stop().unwrap(), Stop::Ending);
     release.send(()).unwrap();
-    wait_fault(&rec);
     assert_eq!(period(&mut rec, 3).capture, Capture::NoTake);
 
     let report = rec.join().unwrap();

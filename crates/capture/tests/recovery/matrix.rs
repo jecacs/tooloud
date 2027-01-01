@@ -17,6 +17,24 @@ use super::{
 };
 
 #[test]
+fn process_exit_leaves_the_unflushed_aggregate_outside_verified_progress() {
+    let fixture = cut_fixture("pending-aggregate");
+    let store = open_store(fixture.path());
+    let Scan::NoVerifiedData(evidence) = store.scan(registration().take).unwrap() else {
+        panic!("buffered frames have no durable checkpoint");
+    };
+    assert_eq!(evidence.origin, Some(0));
+    assert_eq!(evidence.generation, 1);
+    assert_eq!(evidence.status, Status::Interrupted);
+    assert!(evidence.extents.is_empty());
+    assert!(
+        originals(fixture.path())
+            .keys()
+            .all(|name| !name.starts_with("s-"))
+    );
+}
+
+#[test]
 fn exit_after_registration_has_an_explicit_empty_outcome() {
     let fixture = cut_fixture("registered");
     let path = fixture.path();
@@ -424,6 +442,7 @@ fn read_prefix(path: &Path, frames: u64, uncertain_bytes: u64) -> Offer {
 pub(super) fn run_child(case: &str, path: &Path) {
     let target = match case {
         "registered" => Some((Point::Committed(Record::Registration), 1)),
+        "pending-aggregate" => Some((Point::BeforeRead, 3)),
         "before-rollover" => Some((Point::BeforeRollover, 1)),
         "after-rollover" => Some((Point::Rollover, 1)),
         "stage-first-range" => Some((Point::Stage(Record::Range), 1)),
@@ -466,6 +485,10 @@ pub(super) fn run_child(case: &str, path: &Path) {
             reg.segment_frames = 65536;
             (0, 48000, 4096)
         }
+        "pending-aggregate" => {
+            reg.segment_frames = 8192;
+            (0, 512, 4096)
+        }
         "offset" => {
             reg.offset = 256;
             (1024, 6656, 256)
@@ -497,11 +520,13 @@ pub(super) fn run_child(case: &str, path: &Path) {
         };
         assert_eq!(capture, Capture::Admitted);
     }
-    assert_eq!(recorder.stop().unwrap(), Stop::Ending);
-    assert_eq!(
-        present(&mut recorder, first + frames, PERIOD),
-        Capture::NoTake
-    );
+    if case != "pending-aggregate" {
+        assert_eq!(recorder.stop().unwrap(), Stop::Ending);
+        assert_eq!(
+            present(&mut recorder, first + frames, PERIOD),
+            Capture::NoTake
+        );
+    }
     let counters = recorder.counters();
     assert_eq!(counters.admitted_frames, frames as u64);
     assert_eq!(counters.dropped_frames, 0);
@@ -568,6 +593,13 @@ struct Cut {
 }
 
 impl Hooks for Cut {
+    fn checkpoint_frames(&self) -> usize {
+        match self.case.as_str() {
+            "stale-confirmed" | "stale-tail" | "pending-aggregate" => 4096,
+            _ => PERIOD,
+        }
+    }
+
     fn check(&self, point: Point) -> io::Result<()> {
         if point == Point::BeforeRead {
             let (released, wake) = &*self.read;

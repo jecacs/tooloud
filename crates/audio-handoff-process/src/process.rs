@@ -3,15 +3,17 @@
 //!
 //! The process gets two things from the one that starts it. Its standard input
 //! is the file of the region. Its standard output is a line, one end of a
-//! socket whose other end the starter keeps. On it the worker says what it
-//! likes, for example that it is ready. The starter only listens. Once it is
-//! gone the line ends, and that ends the worker.
+//! socket whose other end the starter keeps. The worker takes these bootstrap
+//! handles before it starts processing and redirects both standard streams
+//! to the null device. It reports its status through the private socket.
+//! Once the starter is gone the socket ends, and that ends the worker.
 
 use std::error::Error;
+use std::ffi::c_int;
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
-use std::os::fd::{AsFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, ExitStatus, abort};
 use std::sync::{Mutex, PoisonError};
@@ -20,6 +22,10 @@ use std::thread;
 use librecompose_audio_handoff::{Enlistment, Generation, Gone, Layout};
 
 use crate::{Mapping, RegionFile};
+
+unsafe extern "C" {
+    fn dup2(old_fd: c_int, new_fd: c_int) -> c_int;
+}
 
 /// A process that was started as the worker of a generation.
 ///
@@ -76,11 +82,11 @@ impl WorkerProcess {
         self.enlistment.generation()
     }
 
-    /// This end of the line, to hear what the worker says. It is at its end
-    /// once the worker is dead. That alone is no proof, because a worker can
-    /// also close its end. The worker does not listen: one of its threads reads
-    /// what is written here and drops it. To shut down the writing half ends
-    /// the worker.
+    /// The starter's end of the private status line. EOF means the peer
+    /// closed its handles and cannot prove that the worker exited. Use
+    /// [Self::reap] for that proof. A worker that finishes bootstrap does not
+    /// pass the line to children through their standard output. Its watchdog
+    /// reads and discards data here. Shutting down the writing half ends it.
     pub fn line(&self) -> &UnixStream {
         &self.line
     }
@@ -128,8 +134,7 @@ fn spawn(mut command: Command, region: &RegionFile) -> io::Result<(Child, UnixSt
     command.stdin(region.handle()?);
     command.stdout(OwnedFd::from(theirs));
     let child = command.spawn()?;
-    // The command has a copy of the worker's end. From here on only the worker
-    // has one, so the line ends when the worker does.
+    // The command no longer needs its copy of the worker's bootstrap end.
     drop(command);
     Ok((child, line))
 }
@@ -192,8 +197,9 @@ impl Error for NotStarted {
 ///
 /// The line is there to be written to. A thread reads it to learn of the end of
 /// the starter and drops whatever else it reads. The line has to stay in
-/// blocking mode. It is still the standard output too, so whatever an effect
-/// prints lands on it.
+/// blocking mode. Before returning, bootstrap redirects standard input and
+/// output to the null device and keeps standard error as supplied by the
+/// caller. Only the private close-on-exec copies carry status from then on.
 ///
 /// # Errors
 ///
@@ -203,27 +209,35 @@ pub fn from_starter(layout: Layout) -> io::Result<(Mapping, UnixStream)> {
     let file = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let region = Mapping::for_worker(&file, layout)?;
     drop(file);
-    close_stdin()?;
 
     let line = UnixStream::from(io::stdout().as_fd().try_clone_to_owned()?);
     // Fails if it is no socket.
     line.peer_addr()?;
     let starter = line.try_clone()?;
+    let null = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?;
+    redirect(&null, io::stdin().as_raw_fd())?;
+    redirect(&null, io::stdout().as_raw_fd())?;
     let thread = thread::Builder::new().name("starter".to_owned());
     thread.spawn(move || end_with(starter))?;
     Ok((region, line))
 }
 
-/// Closes the standard input and puts an empty one in its place.
-fn close_stdin() -> io::Result<()> {
-    // SAFETY: descriptor 0 is open, because it was copied a moment ago. The
-    // standard library only borrows it, and there is no other thread that could
-    // use it before it is open again.
-    drop(unsafe { OwnedFd::from_raw_fd(0) });
-    // A new file gets the lowest number that is free.
-    match File::open("/dev/null")?.into_raw_fd() {
-        0 => Ok(()),
-        _ => Err(io::Error::other("another thread has opened a file")),
+/// Replaces one bootstrap stream without leaving its descriptor vacant.
+fn redirect(source: &File, destination: RawFd) -> io::Result<()> {
+    loop {
+        // SAFETY: source stays open, and destination is the process-owned
+        // standard descriptor during single-threaded bootstrap. dup2 keeps
+        // no Rust borrow and atomically replaces the destination on success.
+        if unsafe { dup2(source.as_raw_fd(), destination) } >= 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
 }
 

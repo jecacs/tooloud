@@ -69,7 +69,7 @@ The safe crate [`librecompose-audio-handoff`](../../crates/audio-handoff/src/lib
 ### The rules in short
 
 - **A take loses nothing that the queue has room for.** Only the deadline observation precedes input validation. The callback captures dry input before reading processed samples, consuming a result or offering a new block. A period is admitted whole or not at all, and what is missing is a gap that the consumer can state.
-- **A block plays only if** the current worker made it for exactly this period, it was found before the deadline, it is as long as the period that plays it and every sample is finite. The current generation is read last, after the whole block was copied.
+- **A block plays only if** the current worker made it for exactly this period, it was found before the deadline, it is as long as the period that plays it and every sample is finite. The generation observed by the acceptance check must still match. Returned slot ownership protects the samples through the copy.
 - **A slot comes back only with proof.** The worker gave it back, its thread was joined or its process was reaped. A timeout is no proof. While workers hold every slot, nothing is offered.
 - **A take without control ends.** Each renewal allows at most the prepared lease from the next frame on. A take that ran out cannot be revived.
 - **A worker hangs** when the periods that it left without an answer add up to the limit. A new worker owes nothing for the one before.

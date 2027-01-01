@@ -11,8 +11,8 @@ use crate::{Error, Point, Registration, Result, Store};
 
 use super::wav::{self, HEADER_BYTES};
 use super::{
-    Audio, Event, Evidence, Extent, MAX_READ_FRAMES, MAX_RECORDS, Progress, Status, Unverified,
-    checksum, end_frame, extent, progress_path, segment_path,
+    Audio, Event, Evidence, Extent, MAX_READ_FRAMES, MAX_RECORDS, OriginalLoss, Progress, Status,
+    Unverified, checksum, end_frame, extent, progress_path, segment_path,
 };
 
 pub(crate) fn recover(
@@ -28,13 +28,25 @@ pub(crate) fn recover(
         let mut bytes = 0;
         write_all(&mut file, &header, None, &mut bytes)?;
         for &audio in &capture.chunks {
-            let payload = read_audio(&dir, reg, audio)?;
+            let expected = capture.original_segments.get(&audio.segment).copied();
+            let OriginalAudio::Verified(payload) = read_known_audio(&dir, reg, audio, expected)?
+            else {
+                return Err(Error::Invalid(
+                    "selected original payload is no longer available",
+                ));
+            };
             write_all(&mut file, &payload, None, &mut bytes)?;
         }
         file.sync_all()?;
-        Ok(())
+        capture.recheck_originals(&dir)
     })();
     result.and(close(file))
+}
+
+/// The contents of a structurally admissible derived file.
+pub(crate) enum RecoveredIntegrity {
+    Verified,
+    Damaged(&'static str),
 }
 
 pub(crate) fn verify(
@@ -42,9 +54,10 @@ pub(crate) fn verify(
     reg: &Registration,
     capture: &Verified,
     path: &Path,
-) -> Result<()> {
+) -> Result<RecoveredIntegrity> {
     let expected = wav::header(reg, capture.file_frames)?;
     store.hooks.check(Point::VerifyRecovered)?;
+    capture.recheck_originals(&store.directory(reg.take)?)?;
     let mut file = checked_file(OpenOptions::new().read(true), path)?;
     let metadata = file.metadata()?;
     if capture
@@ -58,17 +71,36 @@ pub(crate) fn verify(
     {
         return Err(Error::Invalid("unexplained recovered media links"));
     }
-    let len = HEADER_BYTES + capture.file_frames * u64::from(reg.width());
-    let mut header = [0; HEADER_BYTES as usize];
-    read_exact(&mut file, &mut header)?;
-    if header != expected || metadata.len() != len {
-        return Err(Error::Invalid("recovered WAV header or size changed"));
+    let integrity = (|| {
+        let len = HEADER_BYTES + capture.file_frames * u64::from(reg.width());
+        let mut header = [0; HEADER_BYTES as usize];
+        if metadata.len() != len {
+            return Ok(RecoveredIntegrity::Damaged(
+                "recovered WAV header or size changed",
+            ));
+        }
+        read_exact(&mut file, &mut header)?;
+        if header != expected {
+            return Ok(RecoveredIntegrity::Damaged(
+                "recovered WAV header or size changed",
+            ));
+        }
+        for &audio in &capture.chunks {
+            match read_payload(&mut file, audio) {
+                Ok(_) => {}
+                Err(Error::Invalid(reason)) => return Ok(RecoveredIntegrity::Damaged(reason)),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(RecoveredIntegrity::Verified)
+    })();
+    let closed = close(file);
+    let integrity = integrity?;
+    closed?;
+    if matches!(integrity, RecoveredIntegrity::Verified) {
+        store.reconcile(path)?;
     }
-    for &audio in &capture.chunks {
-        read_payload(&mut file, audio)?;
-    }
-    close(file)?;
-    store.reconcile(path)
+    Ok(integrity)
 }
 
 fn has_recovery_stage(dir: &Path, recovered: &Metadata) -> Result<bool> {
@@ -93,6 +125,25 @@ fn has_recovery_stage(dir: &Path, recovered: &Metadata) -> Result<bool> {
     Ok(matched)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Inspection<'a> {
+    Prefix,
+    Pending,
+    Frozen(&'a [u16]),
+    FullCopy,
+}
+
+enum InspectionError {
+    Journal(Error),
+    Media(Error),
+}
+
+impl From<Error> for InspectionError {
+    fn from(error: Error) -> Self {
+        Self::Journal(error)
+    }
+}
+
 /// Verified plan for one operation. Use only under the custody held during
 /// inspection so the inspected generation and its dependencies stay stable.
 pub(crate) struct Verified {
@@ -101,10 +152,15 @@ pub(crate) struct Verified {
     // current scan incomplete. A historical receipt must match that end.
     journal_status: Status,
     chunks: Vec<Audio>,
+    last_audio: Option<Audio>,
+    audio_records: Vec<(u16, Audio)>,
+    structural_frames: u64,
     file_frames: u64,
     next_device: Option<u64>,
     confirmed: BTreeMap<u32, u32>,
     original_inodes: BTreeSet<(u64, u64)>,
+    original_segments: BTreeMap<u32, (u64, u64, u64)>,
+    strict_originals: bool,
 }
 
 impl Verified {
@@ -128,14 +184,35 @@ impl Verified {
                 uncertain_bytes: 0,
                 segments: 0,
                 unverified: Vec::new(),
+                original_losses: Vec::new(),
                 damaged_at: None,
             },
             chunks: Vec::new(),
+            last_audio: None,
+            audio_records: Vec::new(),
+            structural_frames: 0,
             file_frames: 0,
             next_device: None,
             confirmed: BTreeMap::new(),
             original_inodes: BTreeSet::new(),
+            original_segments: BTreeMap::new(),
+            strict_originals: false,
         }
+    }
+
+    fn recheck_originals(&self, dir: &Path) -> Result<()> {
+        if self.strict_originals {
+            for (&segment, &identity) in &self.original_segments {
+                let current = symlink_metadata(segment_path(dir, segment))?;
+                if !current.is_file()
+                    || current.nlink() != 1
+                    || (current.dev(), current.ino(), current.nlink()) != identity
+                {
+                    return Err(Error::Invalid("original media identity or links changed"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn validate_extent(
@@ -162,7 +239,7 @@ impl Verified {
 
     fn check_audio(&self, reg: &Registration, audio: Audio) -> Result<u32> {
         let position = (audio.segment, audio.offset);
-        let expected = match self.chunks.last() {
+        let expected = match self.last_audio {
             None => (0, 0),
             Some(last) => {
                 let next_offset = last.offset + last.frames;
@@ -188,14 +265,39 @@ impl Verified {
         Ok(end)
     }
 
+    pub(crate) fn audio_losses(&self, sequences: &[u16]) -> Result<Vec<OriginalLoss>> {
+        sequences
+            .iter()
+            .map(|&sequence| {
+                let index = self
+                    .audio_records
+                    .binary_search_by_key(&sequence, |(ordinal, _)| *ordinal)
+                    .map_err(|_| {
+                        Error::Invalid("recovery selection references non-audio progress")
+                    })?;
+                let (_, audio) = self.audio_records[index];
+                Ok(OriginalLoss {
+                    sequence,
+                    device: audio.first..end_frame(audio.first, u64::from(audio.frames))?,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn structural_segment_frames(&self, segment: u32) -> u64 {
+        u64::from(self.confirmed.get(&segment).copied().unwrap_or_default())
+    }
+
     fn apply_event(
         &mut self,
         store: &Store,
         reg: &Registration,
         dir: &Path,
         record_path: &Path,
-        event: Event,
-    ) -> Result<()> {
+        record: Progress,
+        mode: Inspection<'_>,
+    ) -> std::result::Result<(), InspectionError> {
+        let event = record.event;
         match event {
             Event::Origin(first) if self.evidence.generation == 0 => {
                 reg.position(first, first)?;
@@ -205,20 +307,64 @@ impl Verified {
             }
             Event::Audio(audio) => {
                 let segment_frames = self.check_audio(reg, audio)?;
-                let span = self.validate_extent(reg, audio.first, u64::from(audio.frames), true)?;
-                let file_frames = span
-                    .file
-                    .as_ref()
-                    .ok_or(Error::Invalid("missing recovered file range"))?
-                    .end;
-                wav::header(reg, file_frames)?;
-                read_audio(dir, reg, audio)?;
-                store.reconcile(&segment_path(dir, audio.segment))?;
+                self.validate_extent(reg, audio.first, u64::from(audio.frames), false)?;
+                let structural_frames = end_frame(self.structural_frames, u64::from(audio.frames))?;
+                wav::header(reg, structural_frames)?;
+                let sequence = u16::try_from(record.sequence)
+                    .map_err(|_| Error::Invalid("audio record sequence outside journal"))?;
+                let original = segment_path(dir, audio.segment);
+                let included = match mode {
+                    Inspection::Prefix => {
+                        read_audio(dir, reg, audio)?;
+                        store.reconcile(&original)?;
+                        true
+                    }
+                    Inspection::Pending | Inspection::Frozen(_) => {
+                        if matches!(mode, Inspection::Frozen(omitted) if omitted.binary_search(&sequence).is_ok())
+                        {
+                            false
+                        } else {
+                            let expected = self.original_segments.get(&audio.segment).copied();
+                            match read_known_audio(dir, reg, audio, expected)
+                                .map_err(InspectionError::Media)?
+                            {
+                                OriginalAudio::Verified(_) => {
+                                    store.reconcile(&original).map_err(InspectionError::Media)?;
+                                    true
+                                }
+                                OriginalAudio::Missing if matches!(mode, Inspection::Pending) => {
+                                    false
+                                }
+                                OriginalAudio::Missing => {
+                                    return Err(InspectionError::Media(Error::Invalid(
+                                        "selected original audio is unavailable",
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    Inspection::FullCopy => true,
+                };
+                let span =
+                    self.validate_extent(reg, audio.first, u64::from(audio.frames), included)?;
+                if let Some(file) = &span.file {
+                    wav::header(reg, file.end)?;
+                    self.file_frames = file.end;
+                    self.chunks.push(audio);
+                } else {
+                    self.evidence.original_losses.push(OriginalLoss {
+                        sequence,
+                        device: span.device.clone(),
+                    });
+                }
                 store.reconcile(record_path)?;
                 self.note_extent(span);
-                self.file_frames = file_frames;
                 self.confirmed.insert(audio.segment, segment_frames);
-                self.chunks.push(audio);
+                self.last_audio = Some(audio);
+                self.structural_frames = structural_frames;
+                if !matches!(mode, Inspection::Prefix) {
+                    self.audio_records.push((sequence, audio));
+                }
             }
             Event::Gap { first, frames } => {
                 let span = self.validate_extent(reg, first, frames, false)?;
@@ -233,7 +379,7 @@ impl Verified {
                 store.reconcile(record_path)?;
                 self.journal_status = Status::Cancelled;
             }
-            _ => return Err(Error::Invalid("invalid capture state transition")),
+            _ => return Err(Error::Invalid("invalid capture state transition").into()),
         }
         Ok(())
     }
@@ -286,14 +432,16 @@ struct Inventory {
     last_record: Option<u64>,
     segments: BTreeMap<u32, u64>,
     inodes: BTreeSet<(u64, u64)>,
+    segment_inodes: BTreeMap<u32, (u64, u64, u64)>,
 }
 
 impl Inventory {
-    fn read(dir: &Path) -> Result<(Self, DirectoryBudget)> {
+    fn read(dir: &Path, strict_originals: bool) -> Result<(Self, DirectoryBudget)> {
         let mut result = Self {
             last_record: None,
             segments: BTreeMap::new(),
             inodes: BTreeSet::new(),
+            segment_inodes: BTreeMap::new(),
         };
         let budget = DirectoryBudget::read(dir, |entry| {
             let name = entry.file_name();
@@ -313,10 +461,17 @@ impl Inventory {
                     return Err(Error::Invalid("invalid media segment path"));
                 }
                 let metadata = entry.metadata()?;
+                if strict_originals && metadata.nlink() != 1 {
+                    return Err(Error::Invalid("unexplained original media links"));
+                }
                 if !result.inodes.insert((metadata.dev(), metadata.ino())) {
                     return Err(Error::Invalid("original media segments share an inode"));
                 }
                 result.segments.insert(segment as u32, metadata.len());
+                result.segment_inodes.insert(
+                    segment as u32,
+                    (metadata.dev(), metadata.ino(), metadata.nlink()),
+                );
             }
             Ok(())
         })?;
@@ -335,9 +490,20 @@ fn decimal(name: &str) -> Result<u64> {
 }
 
 pub(crate) fn inspect(store: &Store, reg: &Registration) -> Result<(Verified, DirectoryBudget)> {
+    inspect_with(store, reg, Inspection::Prefix)
+}
+
+pub(crate) fn inspect_with(
+    store: &Store,
+    reg: &Registration,
+    mode: Inspection<'_>,
+) -> Result<(Verified, DirectoryBudget)> {
     let dir = store.directory(reg.take)?;
-    let (inventory, budget) = Inventory::read(&dir)?;
+    let strict_originals = !matches!(mode, Inspection::Prefix);
+    let (inventory, budget) = Inventory::read(&dir, strict_originals)?;
     let mut verified = Verified::new();
+    verified.strict_originals = strict_originals;
+    verified.original_segments = inventory.segment_inodes;
     let registration = checksum(reg)?;
     if let Some(last) = inventory.last_record {
         for sequence in 0..=last {
@@ -355,24 +521,26 @@ pub(crate) fn inspect(store: &Store, reg: &Registration) -> Result<(Verified, Di
                     || record.source != reg.source
                     || record.registration != registration
                 {
-                    return Err(Error::Conflict);
+                    return Err(Error::Conflict.into());
                 }
                 if record.sequence != sequence || record.previous != verified.evidence.digest {
-                    return Err(Error::Invalid("discontinuous progress journal"));
+                    return Err(Error::Invalid("discontinuous progress journal").into());
                 }
                 let digest = checksum(&record)?;
-                verified.apply_event(store, reg, &dir, &path, record.event)?;
+                verified.apply_event(store, reg, &dir, &path, record, mode)?;
                 verified.evidence.digest = digest;
                 verified.evidence.generation += 1;
                 Ok(())
             })();
             match accepted {
                 Ok(()) => {}
-                Err(error) if damaged(&error) => {
+                Err(InspectionError::Journal(error)) if damaged(&error) => {
                     verified.evidence.damaged_at = Some(sequence);
                     break;
                 }
-                Err(error) => return Err(error),
+                Err(InspectionError::Journal(error) | InspectionError::Media(error)) => {
+                    return Err(error);
+                }
             }
         }
     }
@@ -387,6 +555,47 @@ fn damaged(error: &Error) -> bool {
         Error::Invalid(_) => true,
         Error::Io(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::UnexpectedEof),
         _ => false,
+    }
+}
+
+enum OriginalAudio {
+    Verified(Vec<u8>),
+    Missing,
+}
+
+fn read_known_audio(
+    dir: &Path,
+    reg: &Registration,
+    audio: Audio,
+    expected: Option<(u64, u64, u64)>,
+) -> Result<OriginalAudio> {
+    let path = segment_path(dir, audio.segment);
+    let mut file = match checked_file(OpenOptions::new().read(true), &path) {
+        Ok(file) => file,
+        Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound && expected.is_none() => {
+            return Ok(OriginalAudio::Missing);
+        }
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    if metadata.nlink() != 1 || expected != Some((metadata.dev(), metadata.ino(), metadata.nlink()))
+    {
+        return Err(Error::Invalid("original media identity or links changed"));
+    }
+    let mut header = [0; HEADER_BYTES as usize];
+    let payload = (|| {
+        read_exact(&mut file, &mut header)?;
+        wav::validate_layout(reg, &header)?;
+        let offset = HEADER_BYTES + u64::from(audio.offset) * u64::from(reg.width());
+        file.seek(SeekFrom::Start(offset))?;
+        read_payload(&mut file, audio)
+    })();
+    match payload {
+        Ok(bytes) => Ok(OriginalAudio::Verified(bytes)),
+        Err(Error::Invalid(
+            "truncated file" | "unexpected segment WAV layout" | "media payload checksum mismatch",
+        )) => Ok(OriginalAudio::Missing),
+        Err(error) => Err(error),
     }
 }
 

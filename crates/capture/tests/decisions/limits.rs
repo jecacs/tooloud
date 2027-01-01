@@ -185,8 +185,11 @@ fn full_journal_and_full_directory_replay_both_decisions() {
     assert!(partial.is_empty());
     assert!(frames.iter().all(|frame| frame.as_slice() == bits));
 
-    assert_eq!(names(&dir).len(), 131_072);
-    for index in 131_072..ORDINARY_LIMIT {
+    let witness = dir.join("source-reservation");
+    let reservation = fs::read(&witness).unwrap();
+    let used = names(&dir).len();
+    assert_eq!(used, 131_073);
+    for index in used..ORDINARY_LIMIT {
         File::create_new(dir.join(format!(".fixture-padding-{index}"))).unwrap();
     }
     hold_stages(&dir, 1, 1023);
@@ -194,6 +197,7 @@ fn full_journal_and_full_directory_replay_both_decisions() {
     decisions_survive_lost_sync(&reopen(), &dir, &offer);
     assert_eq!(names(&dir).len(), ORDINARY_LIMIT + 2 * 1025);
     assert_eq!(fs::read(&offer.path).unwrap(), recovered);
+    assert_eq!(fs::read(witness).unwrap(), reservation);
     for (segment, bytes) in (0..FRAMES).zip(originals) {
         assert_eq!(original(segment), bytes, "segment {segment}");
     }
