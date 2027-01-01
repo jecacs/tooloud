@@ -105,6 +105,7 @@ interface Output {
 const idle: PlaybackState = { phase: "idle", bar: null, progress: 0, message: null };
 const TICK_MS = 20;
 const START_TIMEOUT_MS = 5000;
+const MAX_NATURAL_DRAIN_MS = 250;
 const startTimedOut = () => new Error("Audio preview did not start in time.");
 
 function checkDeadline(deadline: number): void {
@@ -265,7 +266,18 @@ export class Player {
       if (this.output !== output) return;
       if (deadline !== undefined) checkOutput();
       if (!position) {
-        this.stop();
+        const latency = output.context.outputLatency;
+        if (Number.isFinite(latency) && latency > 0) {
+          // The graph is done. Allow its reported output queue to drain without scheduling more sound.
+          output.timer = setTimeout(
+            () => {
+              if (this.output === output) this.stop();
+            },
+            Math.min(MAX_NATURAL_DRAIN_MS, Math.ceil(latency * 1000)),
+          );
+        } else {
+          this.stop();
+        }
         return;
       }
       this.changed({ phase: "playing", ...position, message: null });

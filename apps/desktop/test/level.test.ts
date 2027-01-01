@@ -278,14 +278,24 @@ test("starts muted, restores the stored level, and ramps without changing a loop
   expect(gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, 0.055);
   expect(gain.cancelScheduledValues.mock.calls).toEqual([[0], [0], [0]]);
 
-  expect(output.voices.map((voice) => voice.start.mock.calls)).toEqual([[[0.03]], [[0.03]], [[0.13]], [[0.13]]]);
-  expect(output.voices.map((voice) => voice.stop.mock.calls)).toEqual([[[0.08]], [[0.08]], [[0.18]], [[0.18]]]);
-  expect(output.gains).toHaveLength(7);
+  expect(output.voices.map((voice) => voice.start.mock.calls)).toEqual(
+    [0.03, 0.03, 0.13, 0.13, 0.23, 0.23].map((at) => [[at]]),
+  );
+  expect(output.voices.map((voice) => voice.stop.mock.calls)).toEqual(
+    [0.08, 0.08, 0.18, 0.18, 0.28, 0.28].map((at) => [[at]]),
+  );
+  expect(output.gains).toHaveLength(9);
+  const [, left, right, ...envelopes] = output.gains;
+  expect(envelopes.map(({ connect }) => connect.mock.calls)).toEqual(
+    Array.from({ length: 6 }, () => [[left], [right]]),
+  );
   expect(Output.opened).toEqual([output]);
   expect(prepare).toHaveBeenCalledOnce();
   editor.stopPlayback();
   editor.setPreviewVolume(50);
   expect(gain.cancelScheduledValues).toHaveBeenCalledTimes(3);
+  expect(output.voices.every(({ disconnect }) => disconnect.mock.calls.length === 1)).toBe(true);
+  expect(envelopes.every(({ disconnect }) => disconnect.mock.calls.length === 1)).toBe(true);
   expect(output.bus.disconnect).toHaveBeenCalledOnce();
   expect(output.close).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);

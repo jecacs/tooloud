@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use librecompose_audio_handoff::{Callback, Consumer, Epoch, Pace, Region, Setup, SetupError};
 use librecompose_playback_plan::Diagnostic;
 pub use librecompose_playback_plan::{PartRoute, Route, ScorePlan, Slot, Sustain};
-use librecompose_project_core::{Project, ProjectId, SampleRate, SessionId, SourceId};
+use librecompose_project_core::{
+    EventId, FrettedArticulation, FrettedTransition, NoteId, Project, ProjectId, SampleRate,
+    SessionId, SourceId,
+};
 
 use crate::lifecycle::{
     Acknowledgment, ControlledHandoff, Document, Lifecycle, LifecycleError, ReturnedWorker,
@@ -73,7 +76,21 @@ pub enum ActivationError {
     UnsupportedRepeatMarks(usize),
     /// Number of grace events, including those outside the performed form.
     UnsupportedGraceEvents(usize),
+    UnsupportedFrettedTechnique(FrettedTechnique),
     Lifecycle(LifecycleError),
+}
+
+/// A performed mark the native event protocol cannot realize.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrettedTechnique {
+    Bend(NoteId),
+    NoteVibrato(NoteId),
+    TremoloBarVibrato(EventId),
+    TremoloPicking {
+        note: NoteId,
+        articulation: FrettedArticulation,
+    },
+    Transition(FrettedTransition),
 }
 
 impl From<LifecycleError> for ActivationError {
@@ -104,6 +121,7 @@ pub struct Compilation {
     score: ScorePlan,
     prepared: Prepared,
     saved: SavedState,
+    unsupported: Option<FrettedTechnique>,
 }
 
 impl Compilation {
@@ -113,6 +131,10 @@ impl Compilation {
 
     pub fn descriptor(&self) -> &Descriptor {
         self.prepared.descriptor()
+    }
+
+    pub fn unsupported_fretted_technique(&self) -> Option<FrettedTechnique> {
+        self.unsupported
     }
 }
 
@@ -243,6 +265,10 @@ impl<R: Region + Clone> ScoreLifecycle<R> {
             };
             self.pending_generation = None;
             return Err(error);
+        }
+        if let Some(technique) = compilation.unsupported_fretted_technique() {
+            self.pending_generation = None;
+            return Err(ActivationError::UnsupportedFrettedTechnique(technique));
         }
         Ok(self
             .inner

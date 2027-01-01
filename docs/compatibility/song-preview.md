@@ -47,12 +47,18 @@ end, the session omits the map. A missing or invalid map leaves playback and
 the independent playhead intact. The display then uses a matching loaded
 measure's meter when available and labels the score's authored rate or its variation.
 
-The sample clock drives scheduling and the playhead. The preview queues a short
-window of notes ahead of the clock. Stop, a new Play, an interruption or
+The sample clock drives scheduling and the playhead. Preview starts with a 30 ms
+lead and fills a 100 ms scheduling window before connecting the output.
+After connection, it can queue notes and clicks up to 250 ms ahead to cover
+short interruptions to refilling. Stop, a new Play, an interruption or
 closing the view retires the graph and its output. An unavailable or interrupted
 output, a missed scheduling deadline or a refused score is reported in the window.
 Stop and replacement detach the graph immediately. The sound-quality pass still
 needs to measure whether these abrupt cuts produce a click.
+After a natural end, preview keeps the output open for its reported positive
+output latency, up to 250 ms, without scheduling more sound. Without a usable
+report it closes at the graph end. Synthetic tests cover this output lifetime.
+Device drain behavior remains to be qualified.
 
 ## Scope and limits
 

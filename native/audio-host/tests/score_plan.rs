@@ -7,7 +7,7 @@ use std::sync::Arc;
 use librecompose_audio_handoff::{Callback, Polling, Report, SharedRegion};
 use librecompose_audio_host::lifecycle::{Lifecycle, RestoredWorker, ScannerSnapshot};
 use librecompose_audio_host::score::{
-    ActivationError, Compilation, ScoreHandoff, ScoreLifecycle, Settings,
+    ActivationError, Compilation, FrettedTechnique, ScoreHandoff, ScoreLifecycle, Settings,
 };
 use librecompose_audio_host::{
     Config, Context, Descriptor, DeviceFrame, Event, EventKind, FrameMap, Plan, Prepared,
@@ -514,6 +514,278 @@ fn guitar_only(rate: SampleRate) -> librecompose_audio_host::score::Settings {
     settings
 }
 
+#[test]
+fn rejected_snapshots_leave_current_native_tickets_startable() {
+    use librecompose_project_core::ProjectId;
+
+    let rate = SampleRate::new(48_000).unwrap();
+    let scanner = ScannerSnapshot::new(TARGETS);
+    let older = passage(rate, 120, false, 1);
+    let foreign_id = ProjectId::new(PROJECT_RAW + 1).unwrap();
+    let foreign =
+        Project::new(foreign_id, older.timeline().clone(), older.score().cloned()).unwrap();
+    let edit = |project: Project| {
+        let project_id = project.id();
+        let mut service = CommandService::open(project, SESSION);
+        service
+            .submit(Request {
+                project: project_id,
+                session: SESSION,
+                expected: service.revision(),
+                operation: OperationId::new(1).unwrap(),
+                action: Action::Edit {
+                    commands: vec![Command::ChangeFret {
+                        note: NoteId::new(1).unwrap(),
+                        fingering: Fingering::new(StringNumber::new(1).unwrap(), Fret::new(2)),
+                        key: KeySignature::new(1).unwrap(),
+                    }],
+                    playability: Playability::Report,
+                },
+            })
+            .unwrap();
+        service.snapshot().clone()
+    };
+    let current = edit(older.clone());
+    let foreign = edit(foreign);
+    assert_eq!(current.revision().get(), 1);
+    assert_eq!(foreign.revision(), current.revision());
+    for rejected in [&foreign, &older] {
+        for request in [false, true] {
+            let mut handoff = open(&older, rate, 1024);
+            handoff.owner.observe(&current).unwrap();
+            let valid = activation_compile(&mut handoff, &current, settings(rate, false));
+            let refusal = if request {
+                handoff.owner.request(rejected, settings(rate, false)).err()
+            } else {
+                handoff.owner.observe(rejected).err()
+            };
+            assert_eq!(refusal, Some(ActivationError::Document));
+            assert!(handoff.owner.acknowledged().is_none());
+            let descriptor = valid.descriptor().clone();
+            let (mut worker, acknowledgment) = handoff
+                .owner
+                .start(valid, &scanner)
+                .unwrap()
+                .restore()
+                .unwrap();
+            handoff
+                .owner
+                .acknowledge(&acknowledgment, &scanner)
+                .unwrap();
+            assert_eq!(handoff.owner.acknowledged(), Some(&descriptor));
+            let observed = drive(&mut handoff.callback, &mut worker, 864_000, 1024);
+            assert!(spans(&observed.events).contains(&(0, 24_000, 66)));
+            handoff.owner.cancel();
+            handoff.owner.retire(worker.return_to_owner()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn native_refuses_each_unrealized_fretted_gesture_at_start() {
+    use librecompose_project_core::{
+        Capo, Clef, FrettedArticulation, FrettedBend, FrettedNote, FrettedTransition,
+        FrettedVibrato, InstrumentAssignment, Note, NoteContent, NoteValue, Part, Score, Step,
+        TransitionKind,
+    };
+    use score_passage::{GUITAR, at, bar, bars, event, pitch, staff};
+
+    let rate = SampleRate::new(48_000).unwrap();
+    let scanner = ScannerSnapshot::new(TARGETS);
+    let tone = NoteId::new(2).unwrap();
+    let fret = |fret| Fingering::new(StringNumber::new(1).unwrap(), Fret::new(fret));
+    let hammer = FrettedTransition::new(tone, NoteId::new(3).unwrap(), TransitionKind::HammerOn);
+    let cases = [
+        FrettedTechnique::Bend(tone),
+        FrettedTechnique::NoteVibrato(tone),
+        FrettedTechnique::TremoloBarVibrato(librecompose_project_core::EventId::new(2).unwrap()),
+        FrettedTechnique::TremoloPicking {
+            note: tone,
+            articulation: FrettedArticulation::TremoloEighth,
+        },
+        FrettedTechnique::TremoloPicking {
+            note: tone,
+            articulation: FrettedArticulation::TremoloSixteenth,
+        },
+        FrettedTechnique::TremoloPicking {
+            note: tone,
+            articulation: FrettedArticulation::TremoloThirtySecond,
+        },
+        FrettedTechnique::Transition(hammer),
+    ];
+    for technique in cases {
+        let marked = FrettedNote::new(pitch(Step::G, 4), fret(3));
+        let marked = match technique {
+            FrettedTechnique::Bend(_) => {
+                marked.with_bend(Some(FrettedBend::new(&[[0, 0], [100, 2]]).unwrap()))
+            }
+            FrettedTechnique::NoteVibrato(_) => marked.with_vibrato(Some(FrettedVibrato::Slight)),
+            FrettedTechnique::TremoloPicking { articulation, .. } => {
+                marked.with_articulation(Some(articulation))
+            }
+            _ => marked,
+        };
+        let first = Note::fretted(NoteId::new(1).unwrap(), pitch(Step::E, 4), fret(0));
+        let marked = Note::new(tone, NoteContent::Fretted(marked));
+        let mut marked = event(2, at(2, 0), NoteValue::Quarter, &[marked]);
+        if matches!(technique, FrettedTechnique::TremoloBarVibrato(_)) {
+            marked = marked.with_tremolo_bar_vibrato(Some(FrettedVibrato::Wide));
+        }
+        let target = Note::fretted(NoteId::new(3).unwrap(), pitch(Step::A, 4), fret(5));
+        let guitar = Part::new(
+            GUITAR,
+            InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+            [staff(
+                1,
+                Clef::TrebleOctaveDown,
+                [
+                    event(1, at(1, 0), NoteValue::Quarter, &[first]),
+                    marked,
+                    event(3, at(2, 1), NoteValue::Quarter, &[target]),
+                ],
+            )],
+        )
+        .unwrap();
+        let mut score = Score::new([guitar]).unwrap();
+        if let FrettedTechnique::Transition(edge) = technique {
+            score = score.with_transitions([edge]).unwrap();
+        }
+        let project = score_project(bars(2), score.clone());
+        let mut handoff = open(&project, rate, 1024);
+        let valid = activation_compile(&mut handoff, &project, guitar_only(rate));
+        assert_eq!(valid.unsupported_fretted_technique(), Some(technique));
+        let earlier = activation_compile(&mut handoff, &project, guitar_only(rate));
+        assert_eq!(
+            handoff.owner.start(valid, &scanner).err(),
+            Some(ActivationError::StaleGeneration)
+        );
+        assert_eq!(
+            handoff.owner.start(earlier, &scanner).err(),
+            Some(ActivationError::UnsupportedFrettedTechnique(technique)),
+        );
+        assert!(handoff.owner.acknowledged().is_none());
+
+        let omitted_form = bars(2).with_form([bar(1), bar(1)]).unwrap();
+        if matches!(technique, FrettedTechnique::Transition(_)) {
+            // The core requires valid performed visits to both endpoints of a written transition.
+            assert!(matches!(
+                Project::new(PROJECT, omitted_form, Some(score)),
+                Err(librecompose_project_core::StructureError::InvalidTransition),
+            ));
+            continue;
+        }
+        let omitted = score_project(omitted_form, score);
+        let observed = play_custom(&omitted, guitar_only(rate), 1024, None);
+        assert_eq!(
+            spans(&observed.events),
+            [(0, 24_000, 64), (96_000, 120_000, 64)]
+        );
+    }
+}
+
+#[test]
+fn native_preserves_performed_harmonic_pitch_and_supported_releases() {
+    use librecompose_project_core::{
+        Capo, Clef, FrettedArticulation, FrettedNote, InstrumentAssignment, Note, NoteContent,
+        NoteValue, Part, Score, Step, Tie,
+    };
+    use score_passage::{GUITAR, at, bars, event, pitch, staff};
+
+    let note = |id, step, string, fret, articulation, ring, palm| {
+        Note::new(
+            NoteId::new(id).unwrap(),
+            NoteContent::Fretted(
+                FrettedNote::new(
+                    pitch(step, 4),
+                    Fingering::new(StringNumber::new(string).unwrap(), Fret::new(fret)),
+                )
+                .with_articulation(articulation)
+                .with_let_ring(ring)
+                .with_palm_mute(palm),
+            ),
+        )
+    };
+    let quarter = |id, bar, beat, note| event(id, at(bar, beat), NoteValue::Quarter, &[note]);
+    let events = [
+        quarter(
+            1,
+            1,
+            0,
+            note(
+                1,
+                Step::B,
+                1,
+                7,
+                Some(FrettedArticulation::NaturalHarmonic),
+                false,
+                false,
+            ),
+        ),
+        quarter(
+            2,
+            1,
+            1,
+            note(
+                2,
+                Step::G,
+                1,
+                3,
+                Some(FrettedArticulation::ArtificialHarmonic),
+                false,
+                false,
+            ),
+        ),
+        quarter(
+            3,
+            1,
+            2,
+            note(
+                3,
+                Step::G,
+                1,
+                3,
+                Some(FrettedArticulation::Staccato),
+                false,
+                false,
+            ),
+        ),
+        quarter(4, 1, 3, note(4, Step::G, 1, 3, None, false, true)),
+        quarter(5, 2, 0, note(5, Step::G, 1, 3, None, true, false)),
+        quarter(6, 2, 1, note(6, Step::E, 2, 5, None, false, false)),
+        quarter(7, 2, 2, note(7, Step::G, 1, 3, None, false, false)),
+        quarter(8, 2, 3, note(8, Step::G, 1, 3, None, false, false)),
+    ];
+    let guitar = Part::new(
+        GUITAR,
+        InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+        [staff(1, Clef::TrebleOctaveDown, events)],
+    )
+    .unwrap();
+    let score = Score::new([guitar])
+        .unwrap()
+        .with_ties([Tie::new(NoteId::new(7).unwrap(), NoteId::new(8).unwrap())])
+        .unwrap();
+    let rate = SampleRate::new(48_000).unwrap();
+    let observed = play_custom(
+        &score_project(bars(2), score),
+        guitar_only(rate),
+        1024,
+        None,
+    );
+    assert_eq!(
+        spans(&observed.events),
+        [
+            (0, 24_000, 83),
+            (24_000, 48_000, 79),
+            (48_000, 60_000, 67),
+            (72_000, 84_000, 67),
+            (96_000, 144_000, 67),
+            (120_000, 144_000, 64),
+            (144_000, 192_000, 67),
+        ],
+    );
+}
+
 fn score_project(
     timeline: librecompose_project_core::Timeline,
     score: librecompose_project_core::Score,
@@ -643,6 +915,7 @@ fn activation_refuses_unsupported_written_intent_before_worker_registration() {
         UnsupportedGraceEvents, UnsupportedRepeatMarks, UnsupportedWrittenTempos,
     };
     use librecompose_audio_handoff::{Output, Silence};
+    use librecompose_project_core::FrettedArticulation;
 
     let rate = SampleRate::new(48_000).unwrap();
     let options = guitar_only(rate);
@@ -652,7 +925,26 @@ fn activation_refuses_unsupported_written_intent_before_worker_registration() {
         UnsupportedWrittenTempos(1),
         UnsupportedGraceEvents(1),
     ];
-    for ((commands, diagnostic), refusal) in written_intent_cases().into_iter().zip(refusals) {
+    let note = NoteId::new(1).unwrap();
+    let picking = FrettedArticulation::TremoloSixteenth;
+    let fretted = (
+        vec![Command::SetArticulation {
+            note,
+            articulation: picking,
+            enabled: true,
+        }],
+        None,
+        ActivationError::UnsupportedFrettedTechnique(FrettedTechnique::TremoloPicking {
+            note,
+            articulation: picking,
+        }),
+    );
+    let cases = written_intent_cases()
+        .into_iter()
+        .zip(refusals)
+        .map(|((commands, diagnostic), refusal)| (commands, Some(diagnostic), refusal))
+        .chain([fretted]);
+    for (commands, diagnostic, refusal) in cases {
         let mut service = CommandService::open(stroke_project(true), SESSION);
         let mut handoff = open(service.snapshot(), rate, 64);
         let (mut worker, acknowledgment) =
@@ -674,7 +966,8 @@ fn activation_refuses_unsupported_written_intent_before_worker_registration() {
         activation_edit(&mut service, 1, commands);
         let compilation = activation_compile(&mut handoff, service.snapshot(), options.clone());
         let plan = compilation.score();
-        assert_eq!(plan.diagnostics(), [diagnostic]);
+        assert_eq!(plan.diagnostics().first().copied(), diagnostic);
+        assert_eq!(plan.diagnostics().len(), usize::from(diagnostic.is_some()));
         assert_eq!(plan.end_frame().get(), 192_000);
         assert_eq!(
             plan.notes()

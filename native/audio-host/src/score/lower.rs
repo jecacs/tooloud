@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use librecompose_playback_plan::{MAX_INPUT_ENTRIES, SourceRoute};
-use librecompose_project_core::SourceId;
+use librecompose_project_core::{NoteContent, Project, SourceId};
 
-use super::{Compilation, MAX_MARKERS, ScoreError, ScorePlan, Slot, Ticket};
+use super::{Compilation, FrettedTechnique, MAX_MARKERS, ScoreError, ScorePlan, Slot, Ticket};
 use crate::{
     Clip, Context, Descriptor, Event, EventKind, Plan, Prepared, ProjectFrame, Recipient, Source,
     SourceFrame, VERSION,
@@ -162,10 +162,71 @@ pub(super) fn compile(ticket: Ticket) -> Result<Compilation, ScoreError> {
     })
     .map_err(ScoreError::A3)?;
     Ok(Compilation {
+        unsupported: unsupported_technique(&ticket.project, &score),
         score,
         prepared,
         saved: settings.saved,
     })
+}
+
+fn unsupported_technique(project: &Project, plan: &ScorePlan) -> Option<FrettedTechnique> {
+    let score = project.score()?;
+    let attacks = plan
+        .notes()
+        .iter()
+        .filter_map(|note| Some((note.segments.first()?.id.note, note)));
+    let performed: HashSet<_> = attacks.clone().map(|(id, _)| id).collect();
+    let events = score
+        .parts()
+        .iter()
+        .flat_map(|part| part.staves())
+        .flat_map(|staff| staff.voices())
+        .flat_map(|voice| voice.events());
+    for event in events {
+        for note in event.notes() {
+            let NoteContent::Fretted(fretted) = note.content() else {
+                continue;
+            };
+            if !performed.contains(&note.id()) {
+                continue;
+            }
+            if fretted.bend().is_some() {
+                return Some(FrettedTechnique::Bend(note.id()));
+            }
+            if fretted.vibrato().is_some() {
+                return Some(FrettedTechnique::NoteVibrato(note.id()));
+            }
+            if event.tremolo_bar_vibrato().is_some() {
+                return Some(FrettedTechnique::TremoloBarVibrato(event.id()));
+            }
+            if let Some(articulation) = fretted.articulation()
+                && articulation.tremolo_interval().is_some()
+            {
+                return Some(FrettedTechnique::TremoloPicking {
+                    note: note.id(),
+                    articulation,
+                });
+            }
+        }
+    }
+
+    if score.transitions().is_empty() {
+        return None;
+    }
+    let outgoing: HashMap<_, _> = score
+        .transitions()
+        .iter()
+        .map(|&transition| (transition.from(), transition))
+        .collect();
+    let starts: HashSet<_> = attacks.clone().map(|(id, note)| (id, note.start)).collect();
+    for (id, note) in attacks {
+        if let Some(transition) = outgoing.get(&id)
+            && starts.contains(&(transition.to(), note.end))
+        {
+            return Some(FrettedTechnique::Transition(*transition));
+        }
+    }
+    None
 }
 
 fn recipient(slot: Slot) -> Recipient {

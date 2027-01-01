@@ -45,6 +45,16 @@ The [score adapter](../../native/audio-host/src/score/mod.rs) observes committed
 
 A refusal consumes that attempt before any new worker is registered, restored or attached. The earlier acknowledgment remains available as history and its replay is rejected. A detached worker still has to return its proof before any supported replacement can start. After the previous worker has retired, the 48 kHz synthetic controls verify that Undo allows a supported start whose A2a worker generation is exactly one greater than the previous worker's generation in the same epoch.
 
+The native score owner also refuses performed bend, note vibrato, tremolo-bar
+vibrato, tremolo picking and reachable fretted transitions. The refusal
+identifies the affected note, event or transition and follows the checks above.
+Harmonic keys and the durations derived for ties, Let ring, Palm mute and
+Staccato still reach A3. The A3 attack marker sends the channel and key. Ghost,
+accent, heavy accent, tenuto and written dynamics have velocities in the
+neutral score plan, but A3 dispatch does not transmit those velocities or
+encode playing timbre. The desktop preview retains its separate performance
+of these gestures.
+
 ### First taken period
 
 A restored score starts at project frame zero on the first period actually taken by its worker. Detached periods, idle polls and offers that expire before the first take leave the score at its origin. A3's fixed-mapping callers still supply their absolute device-to-project mapping during preparation. The score path uses the provisional device interval for stop admission until the first take. It then checks the entire actual interval and applies the earlier of the mapped end and any accepted absolute device stop. A mapping overflow returns the taken slot as silence with `ProcessError::FrameMapping` and terminates that worker's score once.

@@ -24,6 +24,15 @@ class FakeOscillator {
   readonly stop = vi.fn();
 }
 
+class FakeBufferSource {
+  buffer: { length: number } | null = null;
+  onended: (() => void) | null = null;
+  readonly connect = vi.fn();
+  readonly disconnect = vi.fn();
+  readonly start = vi.fn();
+  readonly stop = vi.fn();
+}
+
 class FakeContext {
   static opened: FakeContext[] = [];
   static rate = 48_000;
@@ -31,11 +40,13 @@ class FakeContext {
 
   readonly sampleRate = FakeContext.rate;
   readonly oscillators: FakeOscillator[] = [];
+  readonly bufferSources: FakeBufferSource[] = [];
   readonly gains: FakeGain[] = [];
   readonly destination = {};
   readonly merger = { connect: vi.fn(), disconnect: vi.fn() };
   state = "suspended";
   currentTime = 0;
+  outputLatency: number | undefined;
   onstatechange: (() => void) | null = null;
 
   constructor() {
@@ -65,6 +76,17 @@ class FakeContext {
     const oscillator = new FakeOscillator();
     this.oscillators.push(oscillator);
     return oscillator;
+  }
+
+  createBuffer(_channels: number, length: number) {
+    const data = new Float32Array(length);
+    return { length, getChannelData: () => data };
+  }
+
+  createBufferSource() {
+    const source = new FakeBufferSource();
+    this.bufferSources.push(source);
+    return source;
   }
 }
 
@@ -169,6 +191,122 @@ test.each([
   expect(vi.getTimerCount()).toBe(0);
 });
 
+const finalHold = (call: PreviewCall): Preview => {
+  const preview = guitar(call);
+  return { ...preview, holds: preview.holds.map((note) => ({ ...note, end: preview.endFrame })) };
+};
+
+test.each([
+  { latency: 0.18, delay: 180 },
+  { latency: 0.25, delay: 250 },
+  { latency: 2, delay: 250 },
+  { latency: Number.MAX_VALUE, delay: 250 },
+  { latency: Number.NaN, delay: 0 },
+  { latency: Number.POSITIVE_INFINITY, delay: 0 },
+  { latency: -1, delay: 0 },
+  { latency: 0, delay: 0 },
+  { latency: undefined, delay: 0 },
+])("naturally closes after $delay ms for reported output latency $latency", async ({ latency, delay }) => {
+  const changed = vi.fn();
+  const player = new Player(async (call) => finalHold(call), changed);
+  try {
+    await player.play("s", "1", 1, false);
+    const output = context();
+    output.outputLatency = latency;
+    expect(output.oscillators[0]?.stop).toHaveBeenCalledExactlyOnceWith(2.03);
+    await reach(output, 97_439);
+    expect(output.close).not.toHaveBeenCalled();
+    await reach(output, 97_440);
+    if (delay > 0) {
+      const stateCount = changed.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(output.close).not.toHaveBeenCalled();
+      expect(changed).toHaveBeenCalledTimes(stateCount);
+      expect(output.oscillators).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(output.close).toHaveBeenCalledOnce();
+    expect(changed).toHaveBeenLastCalledWith({ phase: "idle", bar: null, progress: 0, message: null });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    player.dispose();
+  }
+});
+
+test.each(["stop", "replace", "dispose", "interrupt"] as const)(
+  "releases a draining context immediately on %s",
+  async (action) => {
+    const changed = vi.fn();
+    const player = new Player(async (call) => finalHold(call), changed);
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await player.play("old", "1", 1, false);
+      const output = context();
+      output.outputLatency = 0.18;
+      await reach(output, 97_440);
+      expect(output.close).not.toHaveBeenCalled();
+      const queuedClose = timers.mock.calls.find(([, delay]) => delay === 180)?.[0];
+      if (typeof queuedClose !== "function") throw new Error("Missing natural drain timer.");
+      if (action === "replace") await player.play("new", "2", 1, true);
+      else if (action === "stop") player.stop();
+      else if (action === "dispose") player.dispose();
+      else {
+        output.state = "suspended";
+        output.onstatechange?.();
+        expect(changed).toHaveBeenLastCalledWith(
+          expect.objectContaining({ phase: "error", message: "Audio output was interrupted." }),
+        );
+      }
+      expect(output.close).toHaveBeenCalledOnce();
+      queuedClose();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(output.close).toHaveBeenCalledOnce();
+      if (action === "replace") {
+        expect(context()).not.toBe(output);
+        expect(context().close).not.toHaveBeenCalled();
+      } else {
+        expect(vi.getTimerCount()).toBe(0);
+      }
+    } finally {
+      timers.mockRestore();
+      player.dispose();
+    }
+  },
+);
+
+test("a one-shot drains independently after replacing a live loop", async () => {
+  const changed = vi.fn();
+  const player = new Player(async (call) => finalHold(call), changed);
+  try {
+    await player.play("old", "1", 1, true);
+    const loop = context();
+    loop.outputLatency = 2;
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "playing" }));
+    expect(loop.close).not.toHaveBeenCalled();
+    expect(loop.oscillators[0]?.start).toHaveBeenCalledExactlyOnceWith(0.03);
+    await player.play("new", "2", 1, false);
+    const shot = context();
+    expect(shot).not.toBe(loop);
+    expect(loop.close).toHaveBeenCalledOnce();
+    expect(loop.gains[0]?.disconnect).toHaveBeenCalledOnce();
+    expect(shot.oscillators[0]?.stop).toHaveBeenCalledExactlyOnceWith(2.03);
+    shot.outputLatency = 0.25;
+    await reach(shot, 97_440);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(shot.close).not.toHaveBeenCalled();
+    expect(changed.mock.calls.filter(([state]) => state.phase === "idle")).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(shot.close).toHaveBeenCalledOnce();
+    expect(loop.close).toHaveBeenCalledOnce();
+    expect(changed.mock.calls.filter(([state]) => state.phase === "idle")).toEqual([
+      [{ phase: "idle", bar: null, progress: 0, message: null }],
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    player.dispose();
+  }
+});
+
 function form(call: PreviewCall): Preview {
   const bars = [
     { number: 1, start: 0, end: 4800 },
@@ -204,8 +342,8 @@ test("restarts one overlapping hold at the first bar occurrence and cuts it on e
     message: null,
     time: { frame: 7680, rate: 48_000, endFrame: 19_200 },
   });
-  expect(output.oscillators.map((note) => note.start.mock.calls)).toEqual([[[0.03]], [[0.13]]]);
-  expect(output.oscillators.map((note) => note.stop.mock.calls)).toEqual([[[0.13]], [[0.23]]]);
+  expect(output.oscillators.map((note) => note.start.mock.calls)).toEqual([[[0.03]], [[0.13]], [[0.23]], [[0.33]]]);
+  expect(output.oscillators.map((note) => note.stop.mock.calls)).toEqual([[[0.13]], [[0.23]], [[0.33]], [[0.43]]]);
   expect(output.oscillators[0]?.frequency.value).toBe(output.oscillators[1]?.frequency.value);
   const closed = output.onstatechange;
   player.stop();
@@ -394,6 +532,165 @@ test("bounds queued voices and reports an underrun without skipping unscheduled 
   expect(output.oscillators.every((note) => note.disconnect.mock.calls.length === 1)).toBe(true);
   expect(output.close).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each([
+  { rate: 44_100, lead: 1323, firstEdge: 4410, refill: 441, refillEdge: 11_466 },
+  { rate: 48_000, lead: 1440, firstEdge: 4800, refill: 480, refillEdge: 12_480 },
+])(
+  "separates the exact startup and attached scheduling edges at $rate Hz",
+  async ({ rate, lead, firstEdge, refill, refillEdge }) => {
+    FakeContext.rate = rate;
+    const starts = [lead, firstEdge - 1, firstEdge, refillEdge - 1, refillEdge];
+    const player = new Player(
+      async (call) => ({
+        ...guitar(call),
+        holds: starts.map((frame) => ({
+          part: "guitar",
+          key: 64,
+          velocity: 80,
+          start: frame - lead,
+          end: frame - lead + 1200,
+        })),
+      }),
+      vi.fn(),
+    );
+    try {
+      await player.play("edges", "1", 1, false);
+      const output = context();
+      const queued = () => output.oscillators.map(({ start }) => start.mock.calls);
+      expect(queued()).toEqual(starts.slice(0, 2).map((frame) => [[frame / rate]]));
+      await reach(output, refill);
+      expect(queued()).toEqual(starts.slice(0, -1).map((frame) => [[frame / rate]]));
+      await reach(output, refill + 1);
+      expect(queued()).toEqual(starts.map((frame) => [[frame / rate]]));
+      expect(output.oscillators.map(({ stop }) => stop.mock.calls)).toEqual(
+        starts.map((frame) => [[(frame + 1200) / rate]]),
+      );
+      expect(output.close).not.toHaveBeenCalled();
+    } finally {
+      player.dispose();
+    }
+    expect(context().close).toHaveBeenCalledOnce();
+  },
+);
+
+// Output-clock polls before the observed Bar 17 refill gap on the two-note eighth grid.
+const barTurnRefills = [
+  6192, 7402, 8448, 9773, 10_795, 12_187, 13_219, 14_189, 15_370, 16_339, 17_323, 18_538, 19_512, 20_515, 21_888,
+  22_877, 24_154, 25_128, 26_117, 27_408, 28_435, 29_784, 30_811, 31_781, 33_110, 34_632, 35_602, 37_061, 38_045,
+  39_514, 40_502, 41_798, 42_802, 44_165, 45_158, 46_579, 47_563, 48_960, 49_954, 51_379, 52_363, 53_342, 54_653,
+  55_819, 57_158, 58_171, 59_448, 60_422, 61_776, 62_746, 63_725, 64_978, 66_130, 67_488, 69_125, 70_613, 71_938,
+  73_454, 74_770, 76_368, 77_784, 78_811, 80_232, 81_202, 82_656, 83_674, 85_056, 86_045, 87_398, 88_392, 89_822,
+  90_850, 92_256, 93_221, 94_608, 95_698, 97_032, 98_299, 99_994, 102_398, 106_747,
+] as const;
+
+function denseBarTurn({ session, revision, rate }: PreviewCall): Preview {
+  const barFrames = 96_000;
+  const eighthFrames = 12_000;
+  const melody = [67, 69, 64, 71];
+  const bars = Array.from({ length: 3 }, (_, index) => ({
+    number: 16 + index,
+    start: index * barFrames,
+    end: (index + 1) * barFrames,
+  }));
+  const holds = bars.flatMap(({ number, start }) =>
+    Array.from({ length: 8 }, (_, beat) => {
+      const attack = start + beat * eighthFrames;
+      const key = melody[(number + 3 * beat) % melody.length] ?? 67;
+      return [key, 62].map((key) => ({
+        part: "guitar",
+        key,
+        velocity: 80,
+        start: attack,
+        end: attack + eighthFrames,
+      }));
+    }).flat(),
+  );
+  return { session, revision, rate, endFrame: 3 * barFrames, bars, holds };
+}
+
+test.each([
+  { refill: 116_885, late: false },
+  { refill: 124_873, late: true },
+])("preserves the captured Bar 17 attack before refill $refill", async ({ refill, late }) => {
+  const rate = 48_000;
+  const chordFrame = 112_872;
+  const nextFrame = 124_872;
+  const changed = vi.fn();
+  const player = new Player(async (call) => denseBarTurn(call), changed);
+  try {
+    const playing = player.play("turn", "1", 16, false);
+    const output = context();
+    output.currentTime = 3432 / rate;
+    await playing;
+    expect(output.oscillators.map(({ start }) => start.mock.calls)).toEqual([[[4872 / rate]], [[4872 / rate]]]);
+    for (const frame of barTurnRefills) await reach(output, frame);
+    const chord = output.oscillators.filter(({ start }) => start.mock.calls[0]?.[0] === chordFrame / rate);
+    expect(chord.map(({ frequency }) => Math.round(69 + 12 * Math.log2(frequency.value / 440)))).toEqual([67, 62]);
+    expect(chord.map(({ stop }) => stop.mock.calls)).toEqual([[[nextFrame / rate]], [[nextFrame / rate]]]);
+    const before = output.oscillators.length;
+    const starts = () => output.oscillators.flatMap(({ start }) => start.mock.calls.map(([when]) => when));
+    expect(starts()).not.toContain(nextFrame / rate);
+    await reach(output, refill);
+    if (late) {
+      expect(changed).toHaveBeenLastCalledWith({
+        ...problem,
+        message: "MIDI preview could not schedule audio in time.",
+      });
+      expect(output.oscillators).toHaveLength(before);
+      expect(starts()).not.toContain(nextFrame / rate);
+      expect(output.close).toHaveBeenCalledOnce();
+    } else {
+      expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "playing", bar: 17 }));
+      expect(starts().slice(before)).toEqual([nextFrame / rate, nextFrame / rate]);
+      expect(chord.every(({ start }) => start.mock.calls.length === 1)).toBe(true);
+      expect(output.close).not.toHaveBeenCalled();
+      player.stop();
+    }
+    expect(output.oscillators.every(({ disconnect }) => disconnect.mock.calls.length === 1)).toBe(true);
+    expect(output.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    player.dispose();
+  }
+});
+
+test("refuses a first unqueued click and note together after the attached horizon misses their edge", async () => {
+  const changed = vi.fn();
+  const player = new Player(async (call) => {
+    const preview = guitar(call);
+    if (!preview.practice) throw new Error("Missing practice request.");
+    return {
+      ...preview,
+      holds: [
+        { part: "guitar", key: 64, velocity: 80, start: 0, end: 24_000 },
+        { part: "guitar", key: 67, velocity: 80, start: 24_000, end: 48_000 },
+      ],
+      practice: { ...preview.practice, beats: [[0, 24_000, 48_000, 72_000]] },
+    };
+  }, changed);
+  try {
+    await player.play("click", "1", 1, false, 100, "metronome");
+    const output = context();
+    expect(output.bufferSources.map(({ start }) => start.mock.calls)).toEqual([[[0.03]]]);
+    expect(output.oscillators.map(({ start }) => start.mock.calls)).toEqual([[[0.03]]]);
+    await reach(output, 13_440);
+    expect(output.bufferSources).toHaveLength(1);
+    expect(output.oscillators).toHaveLength(1);
+    await reach(output, 25_441);
+    expect(changed).toHaveBeenLastCalledWith({
+      ...problem,
+      message: "MIDI preview could not schedule audio in time.",
+    });
+    expect(output.bufferSources).toHaveLength(1);
+    expect(output.oscillators).toHaveLength(1);
+    expect(output.bufferSources[0]?.disconnect).toHaveBeenCalledOnce();
+    expect(output.oscillators[0]?.disconnect).toHaveBeenCalledOnce();
+    expect(output.close).toHaveBeenCalledOnce();
+  } finally {
+    player.dispose();
+  }
 });
 
 test.each([0, 0.001, 0.03])("keeps chord attacks simultaneous when setup reaches %s seconds", async (time) => {

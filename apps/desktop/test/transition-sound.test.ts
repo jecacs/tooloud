@@ -223,26 +223,31 @@ test.each([1, 2])("drops only the missing incident edge and restarts the phrase 
   const transport = transportFor(output.context, full, startBar, { throughBar: startBar + 1 }, 1, undefined, scope);
   try {
     transport.update();
+    expect(output.oscillators).toHaveLength(1);
     output.currentTime = at(3600);
     transport.update();
-    const [first, repeated] = output.oscillators;
-    expect(output.oscillators).toHaveLength(2);
-    expect(first?.start).toHaveBeenCalledExactlyOnceWith(at(0));
-    expect(first?.stop).toHaveBeenCalledExactlyOnceWith(at(4800));
-    expect(repeated?.start).toHaveBeenCalledExactlyOnceWith(at(4800));
-    expect(repeated?.stop).toHaveBeenCalledExactlyOnceWith(at(9600));
-    if (startBar === 1) {
-      expect(first?.frequency.value).toBeCloseTo(329.6276, 3);
-      expect(first?.detune.setValueAtTime).toHaveBeenCalledExactlyOnceWith(300, at(2400));
-      expect(first?.detune.linearRampToValueAtTime).not.toHaveBeenCalled();
-    } else {
-      expect(first?.frequency.value).toBeCloseTo(391.9954, 3);
-      expect(first?.detune.setValueAtTime.mock.calls[0]?.[1]).toBeCloseTo(at(1200), 12);
-      expect(first?.detune.linearRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(-300, at(2400));
+    expect(output.oscillators).toHaveLength(4);
+    for (const [index, start] of [0, 4800, 9600, 14_400].entries()) {
+      const carrier = output.oscillators[index];
+      expect(carrier?.start).toHaveBeenCalledExactlyOnceWith(at(start));
+      expect(carrier?.stop).toHaveBeenCalledExactlyOnceWith(at(start + 4800));
+      if (startBar === 1) {
+        expect(carrier?.frequency.value).toBeCloseTo(329.6276, 3);
+        expect(carrier?.detune.setValueAtTime).toHaveBeenCalledExactlyOnceWith(300, at(start + 2400));
+        expect(carrier?.detune.linearRampToValueAtTime).not.toHaveBeenCalled();
+      } else {
+        expect(carrier?.frequency.value).toBeCloseTo(391.9954, 3);
+        expect(carrier?.detune.setValueAtTime).toHaveBeenCalledTimes(1);
+        const [cents, time] = carrier?.detune.setValueAtTime.mock.calls[0] ?? [];
+        expect(cents).toBe(0);
+        expect(time).toBeCloseTo(at(start + 1200), 12);
+        expect(carrier?.detune.linearRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(-300, at(start + 2400));
+      }
     }
   } finally {
     transport.dispose();
   }
+  expect(output.oscillators.every(({ disconnect }) => disconnect.mock.calls.length === 1)).toBe(true);
 });
 
 test("uses both clipped segment lengths for a short slide, normal attack, capped smoothing and release", () => {
@@ -323,11 +328,20 @@ test("projects exact repeating joins and ignores a strictly outside hold's zero 
       [3600, 4800, 7201],
       [7201, 8400, 10_801],
       [10_801, 12_001, 14_401],
-    ];
-    for (const [index, [start, join, end]] of expected.entries()) {
-      if (start === undefined || join === undefined || end === undefined) throw new Error("Missing pass.");
-      output.currentTime = start / RATE;
+      [14_401, 15_601, 18_002],
+      [18_002, 19_201, 21_602],
+    ] as const;
+    for (const [poll, queued] of [
+      [0, 1],
+      [3600, 4],
+      [7201, 5],
+      [10_801, 6],
+    ] as const) {
+      output.currentTime = poll / RATE;
       transport.update();
+      expect(output.oscillators).toHaveLength(queued);
+    }
+    for (const [index, [start, join, end]] of expected.entries()) {
       const carrier = output.oscillators[index];
       expect(carrier?.frequency.value).toBeCloseTo(329.6276, 3);
       expect(carrier?.start).toHaveBeenCalledExactlyOnceWith(at(start));
@@ -336,10 +350,10 @@ test("projects exact repeating joins and ignores a strictly outside hold's zero 
       expect(carrier?.detune.linearRampToValueAtTime).toHaveBeenCalledExactlyOnceWith(300, at(join));
       expect(carrier?.detune.setValueAtTime).toHaveBeenCalledTimes(1);
     }
-    expect(output.oscillators).toHaveLength(4);
   } finally {
     transport.dispose();
   }
+  expect(output.oscillators.every(({ disconnect }) => disconnect.mock.calls.length === 1)).toBe(true);
 });
 
 test("refuses a falsified real phase token at a rounded range boundary before preparing any graph", () => {

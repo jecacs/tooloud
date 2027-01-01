@@ -418,19 +418,31 @@ const corruptions: readonly [description: string, fault: (plan: Preview, receipt
       "null phase on nonscoped mode",
       (plan, receipt) => ({ ...plan, practice: { ...receipt, mode: "integral", phase: null } }),
     ],
-    [
-      "slower compatibility loophole",
-      (plan, receipt) => ({ ...plan, practice: { ...receipt, mode: "compatibility", phase: undefined } }),
-    ],
     ["zero peak", (plan, receipt) => ({ ...plan, practice: { ...receipt, peak: 0 } })],
     ["excess peak", (plan, receipt) => ({ ...plan, practice: { ...receipt, peak: 65 } })],
     ["bad period", (plan, receipt, phase) => ({ ...plan, practice: { ...receipt, phase: { ...phase, whole: 2 } } })],
     [
       "noncoprime period",
-      (plan, receipt, phase) => ({
-        ...plan,
-        practice: { ...receipt, phase: { ...phase, increment: 2, denominator: 10 } },
-      }),
+      (plan) => {
+        const practice = plan.practice;
+        if (practice?.mode !== "fractional") throw new Error("Missing test fixture phase.");
+        const twice = (token: number) => token * 2;
+        return {
+          ...plan,
+          practice: {
+            ...practice,
+            phase: {
+              whole: practice.phase.whole,
+              increment: practice.phase.increment * 2,
+              denominator: practice.phase.denominator * 2,
+              bars: practice.phase.bars.map(twice),
+              holds: practice.phase.holds.map(([start, end]) => [twice(start), twice(end)]),
+              context: practice.phase.context?.map((row) => row.map(twice)),
+              cursor: practice.phase.cursor?.map((row) => row.map(twice)),
+            },
+          },
+        };
+      },
     ],
     [
       "unsafe division",
@@ -517,6 +529,32 @@ test.each(["integral", "compatibility"] as const)("checks the full peak for %s m
       expect(changed.mock.lastCall?.[0].compatibility).toBe(mode === "compatibility" ? true : undefined);
       expect(output.starts.slice(0, 4).map(({ frame }) => frame)).toEqual([1440, 1443, 1446, 1449]);
     }
+    player.dispose();
+  }
+});
+
+test.each([70, 100] as const)("admits an otherwise valid compatibility reply only at 100%% (%i)", async (percent) => {
+  silentOutput(48_000);
+  const changed = vi.fn();
+  const player = new Player(
+    async (call) => ({
+      ...shortFractional(call),
+      practice: { percent, startBar: 1, throughBar: 1, first: 0, last: 0, peak: 1, mode: "compatibility" },
+    }),
+    changed,
+  );
+  try {
+    await player.play("s", "1", 1, true, percent);
+    if (percent === 70) {
+      expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "error", bar: null });
+      expect(SilentContext.current.gains).toBe(0);
+      expect(SilentContext.current.starts).toEqual([]);
+      expect(SilentContext.current.close).toHaveBeenCalledOnce();
+    } else {
+      expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "playing", compatibility: true });
+      expect(SilentContext.current.starts[0]?.frame).toBe(1440);
+    }
+  } finally {
     player.dispose();
   }
 });
@@ -875,11 +913,14 @@ test.each([false, true])(
       expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "error" });
       expect(output.gains).toBe(0);
     } else {
+      expect(output.strokes).toEqual([1440]);
+      expect(output.strokeEnds).toEqual([2320]);
       await reach(10_000);
       await reach(11_440);
-      expect(output.strokes).toEqual([1440, 11_440]);
-      expect(output.strokeEnds).toEqual([2320, 12_320]);
-      expect(output.starts.map(({ frame }) => frame)).toEqual([1440, 11_440]);
+      expect(output.strokes).toEqual([1440, 11_440, 21_440]);
+      expect(output.strokeEnds).toEqual([2320, 12_320, 22_320]);
+      expect(output.starts.map(({ frame }) => frame)).toEqual([1440, 11_440, 21_440]);
+      expect(output.ends).toEqual([2440, 12_440, 22_440]);
     }
     player.dispose();
   },

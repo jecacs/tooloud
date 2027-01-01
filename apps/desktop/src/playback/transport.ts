@@ -41,7 +41,8 @@ import {
 import { checkedFrame, type FramePass, PreviewClock } from "./preview-clock.ts";
 import type { TrackMix } from "./track-mix.ts";
 
-const LOOKAHEAD_SECONDS = 0.1;
+const STARTUP_LOOKAHEAD_SECONDS = 0.1;
+const ATTACHED_LOOKAHEAD_SECONDS = 0.25;
 const LEAD_SECONDS = 0.03;
 const LEVEL_RAMP_SECONDS = 0.015;
 const DEAD_STROKE_MILLISECONDS = 60;
@@ -267,7 +268,8 @@ export class PreviewTransport {
     this.checkLive(checkOutput);
 
     const { clicks, attacks, looping, length, clock } = this.timeline;
-    const horizon = checkedFrame(nowFrame + Math.ceil(LOOKAHEAD_SECONDS * this.context.sampleRate));
+    const lookahead = this.connected ? ATTACHED_LOOKAHEAD_SECONDS : STARTUP_LOOKAHEAD_SECONDS;
+    const horizon = checkedFrame(nowFrame + Math.ceil(lookahead * this.context.sampleRate));
     for (let count = clicks?.count[this.nextCount]; count; count = clicks?.count[this.nextCount]) {
       const start = checkedFrame(this.lead + count.start);
       if (!this.inWindow(start, nowFrame, horizon)) break;

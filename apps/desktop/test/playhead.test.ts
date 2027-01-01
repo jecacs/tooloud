@@ -324,7 +324,6 @@ test.each([48_000, 44_100])("keeps audio and bar progress if display data fails 
     { name: "absent", cursor: undefined },
     { name: "null", cursor: null },
     { name: "short outer array", cursor: [opening] },
-    { name: "oversized inner array", cursor: withFirst(Array(32_769)) },
     { name: "bad start", cursor: withFirst([["0", 1, 0], ...opening.slice(1)]) },
     { name: "bad end", cursor: withFirst([...opening.slice(0, -1), ["4", base.bars[0].end - 1, 1]]) },
     { name: "collapsed frames", cursor: withFirst([opening[0], ["1", 0, 0.25], ...opening.slice(2)]) },
@@ -349,6 +348,30 @@ test.each([48_000, 44_100])("keeps audio and bar progress if display data fails 
       expect(attacks, name).toEqual([lead, lead]);
     });
   }
+});
+
+test.each([32_768, 32_769])("honors the aggregate cursor anchor budget with %i valid anchors", (total) => {
+  const base = performance(48_000);
+  const [bar] = base.bars;
+  const remaining = base.cursor.slice(1);
+  const count = total - remaining.reduce((sum, row) => sum + row.length, 0);
+  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+  const opening = Array.from({ length: count }, (_, index) => {
+    const denominator = count - 1;
+    const numerator = index * 4;
+    const divisor = gcd(numerator, denominator);
+    const onset =
+      divisor === denominator ? String(numerator / divisor) : `${numerator / divisor}/${denominator / divisor}`;
+    return [onset, Math.floor((bar.end * index) / denominator), index / denominator] as const;
+  });
+  const preview = { ...base, cursor: [opening, ...remaining] };
+  withTransport(preview, false, (at, attacks) => {
+    expect(at(0)).toMatchObject({ bar: 2, progress: 0 });
+    const position = at(1440 + bar.end / 2);
+    expect(position).toMatchObject({ bar: 2, progress: 0.5 });
+    expect(position?.cursor?.anchors.length).toBe(total === 32_768 ? count : undefined);
+    expect(attacks).toEqual([1440, 1440]);
+  });
 });
 
 test("incomplete geometry or an unmatched drawn onset leaves only valid bar bounds", () => {

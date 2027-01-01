@@ -573,13 +573,47 @@ interface SelectionStart {
   readonly name: string;
 }
 
+function holdAdmissionDeadline(window: Window) {
+  return window.page.evaluateHandle(() => {
+    const schedule = globalThis.setTimeout;
+    const cancel = globalThis.clearTimeout;
+    const state = { armed: 0, cleared: 0 };
+    const heldTimer = -1;
+    Object.defineProperty(globalThis, "setTimeout", {
+      configurable: true,
+      writable: true,
+      value: (callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+        if (delay !== 10_000) return schedule(callback, delay, ...args);
+        state.armed += 1;
+        return heldTimer;
+      },
+    });
+    Object.defineProperty(globalThis, "clearTimeout", {
+      configurable: true,
+      writable: true,
+      value: (timer?: number) => {
+        if (timer !== heldTimer) return cancel(timer);
+        state.cleared += 1;
+      },
+    });
+    return {
+      state,
+      restore() {
+        Object.defineProperty(globalThis, "setTimeout", { value: schedule });
+        Object.defineProperty(globalThis, "clearTimeout", { value: cancel });
+      },
+    };
+  });
+}
+
 test("a delayed import cannot follow a preview host replacement to an equally revised score", async () => {
   const window = await desk.open();
   let release = () => {};
   const delayed = new Promise<void>((resolve) => {
     release = resolve;
   });
-  let held: { request: Request; at: number } | undefined;
+  let held: Request | undefined;
+  let deadline: Awaited<ReturnType<typeof holdAdmissionDeadline>> | undefined;
   const traffic: string[] = [];
   try {
     const { page: guitar } = await window.change("5");
@@ -593,13 +627,14 @@ test("a delayed import cannot follow a preview host replacement to an equally re
     await declineOf(window).click();
     await reviewOf(window).waitFor({ state: "hidden" });
 
+    deadline = await holdAdmissionDeadline(window);
     await keepRequestAlive(window, "importStart", "guitar.musicxml");
     await window.page.route("**/session/import", async (route) => {
       const request = route.request();
       const { call, name } = request.postDataJSON();
       traffic.push(call);
       if (call === "importStart" && name === "guitar.musicxml") {
-        held = { at: performance.now(), request };
+        held = request;
         await delayed;
       }
       await route.continue();
@@ -607,7 +642,7 @@ test("a delayed import cannot follow a preview host replacement to an equally re
     await chooseFile(window, "guitar.musicxml");
     await expect.poll(() => !!held, { timeout: 5000 }).toBe(true);
     if (!held) throw new Error("the import did not reach the preview transport");
-    const { request, at } = held;
+    const request = held;
     const { session, revision, generation } = request.postDataJSON() as SelectionStart;
     expect([session, revision, generation]).toEqual([guitar.score.session, "1", "2"]);
     const client = (await request.allHeaders())["x-client"];
@@ -639,13 +674,17 @@ test("a delayed import cannot follow a preview host replacement to an equally re
     for (let index = 0; index < 16; index++) {
       await answerOf<Page>(await run("/session", `${prefix}-${index}`, { call: "open", score: "guitar", page }));
     }
-    expect(performance.now() - at).toBeLessThan(8000);
+    expect(await deadline.evaluate(({ state }) => state)).toEqual({ armed: 1, cleared: 0 });
     const delivery = window.page.waitForResponse((response) => response.request() === request, { timeout: 5000 });
     release();
-    expect(await (await delivery).json()).toMatchObject({ error: { reason: "closedSession" } });
+    const refused = await delivery;
+    expect(await refused.finished()).toBeNull();
+    expect(await refused.json()).toMatchObject({ error: { reason: "closedSession" } });
     await window.settle();
     expect(await acceptOf(window).count()).toBe(0);
     expect(await reviewOf(window).getByRole("alert").innerText()).toMatch(/no longer open|closed/iu);
+    expect(await deadline.evaluate(({ state }) => state)).toEqual({ armed: 1, cleared: 1 });
+    await deadline.evaluate(({ restore }) => restore());
     await reviewOf(window).getByRole("button", { name: "Close", exact: true }).click();
     await reviewOf(window).waitFor({ state: "hidden" });
 
@@ -690,6 +729,7 @@ test("a delayed import cannot follow a preview host replacement to an equally re
     expect(window.complaints).toEqual([]);
   } finally {
     release();
+    await deadline?.evaluate(({ restore }) => restore()).catch(() => {});
     await window.page.close();
   }
 });

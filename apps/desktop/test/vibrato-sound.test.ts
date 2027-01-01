@@ -261,8 +261,6 @@ test.each([
   { tremoloBarVibrato: "Wide" },
   { tremoloBarVibrato: null },
   { tremoloBarVibrato: undefined },
-  { dead: true, vibrato: "slight" },
-  { dead: true, tremoloBarVibrato: "wide" },
 ])("rejects malformed expression %j before constructing the graph", async (malformed) => {
   const state = vi.fn();
   const player = new Player(async (call) => {
@@ -276,6 +274,48 @@ test.each([
   expect(output().gains).toEqual([]);
   expect(output().sources).toEqual([]);
   expect(output().close).toHaveBeenCalledOnce();
+});
+
+test.each(["vibrato", "tremoloBarVibrato"] as const)("refuses Dead with only %s", async (expression) => {
+  for (const [dead, vibrato] of [
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ]) {
+    const state = vi.fn();
+    const player = new Player(async (call) => {
+      const base = fixture(call);
+      const plain = base.holds[2];
+      if (!plain) throw new Error("Missing the plain single-fault control");
+      return {
+        ...base,
+        holds: [
+          {
+            ...plain,
+            end: 2880,
+            ...(dead ? { dead: true as const } : {}),
+            ...(vibrato ? { [expression]: "slight" } : {}),
+          },
+        ],
+      };
+    }, state);
+    try {
+      await player.play("s", "0", 1, false);
+      if (dead && vibrato) {
+        expect(state).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "error" }));
+        expect(output().gains).toEqual([]);
+        expect(output().sources).toEqual([]);
+        expect(output().close).toHaveBeenCalledOnce();
+      } else {
+        expect(state).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "playing" }));
+        expect(output().oscillators).toHaveLength(dead ? 0 : 1);
+        expect(output().sources).toHaveLength(dead || vibrato ? 1 : 0);
+      }
+    } finally {
+      player.dispose();
+    }
+  }
 });
 
 async function reach(at: number) {

@@ -265,14 +265,15 @@ test("clips a Dead stroke at loop entry and the exclusive edge and schedules ano
   await player.play("s1", "3", 2, true);
   const output = Output.latest();
   expect(output.strokes).toHaveLength(1);
+  expect(output.strokes[0]?.start).toHaveBeenCalledExactlyOnceWith(1440 / 48_000);
+  expect(output.strokes[0]?.stop).toHaveBeenCalledExactlyOnceWith(1640 / 48_000);
   await reach(output, 4320);
-  expect(output.strokes.map((source) => source.start.mock.calls)).toEqual([[[0.03]], [[6190 / 48_000]], [[0.13]]]);
-  expect(output.strokes.map((source) => source.stop.mock.calls)).toEqual([
-    [[1640 / 48_000]],
-    [[0.13]],
-    [[6440 / 48_000]],
-  ]);
+  const starts = [1440, 6190, 6240, 10_990, 11_040, 15_790, 15_840];
+  const stops = [1640, 6240, 6440, 11_040, 11_240, 15_840, 16_040];
+  expect(output.strokes.map((source) => source.start.mock.calls)).toEqual(starts.map((frame) => [[frame / 48_000]]));
+  expect(output.strokes.map((source) => source.stop.mock.calls)).toEqual(stops.map((frame) => [[frame / 48_000]]));
   await reach(output, 6240);
+  expect(output.strokes).toHaveLength(starts.length);
   expect(changed).toHaveBeenLastCalledWith({
     phase: "playing",
     message: null,
@@ -292,6 +293,7 @@ test("clips a Dead stroke at loop entry and the exclusive edge and schedules ano
   expect(output.oscillators).toHaveLength(0);
   player.stop();
   expect(output.strokes.every((source) => source.disconnect.mock.calls.length === 1)).toBe(true);
+  expect(output.close).toHaveBeenCalledOnce();
 });
 
 test.each([
@@ -361,11 +363,21 @@ test("a straddling Dead stroke sounds only until its original audible end at ent
   );
   await player.play("s1", "3", 2, true);
   const output = Output.latest();
+  expect(output.strokes).toHaveLength(1);
+  expect(output.strokes[0]?.start).toHaveBeenCalledExactlyOnceWith(1440 / 48_000);
+  expect(output.strokes[0]?.stop).toHaveBeenCalledExactlyOnceWith(1720 / 48_000);
   await reach(output, 1600);
-  expect(output.strokes.map((source) => source.start.mock.calls)).toEqual([[[0.03]], [[5040 / 48_000]]]);
-  expect(output.strokes.map((source) => source.stop.mock.calls)).toEqual([[[1720 / 48_000]], [[5320 / 48_000]]]);
+  expect(output.strokes.map((source) => source.start.mock.calls)).toEqual(
+    [1440, 5040, 8640, 12_240].map((frame) => [[frame / 48_000]]),
+  );
+  expect(output.strokes.map((source) => source.stop.mock.calls)).toEqual(
+    [1720, 5320, 8920, 12_520].map((frame) => [[frame / 48_000]]),
+  );
   expect(output.buffers).toHaveLength(1);
+  expect(output.strokes.every(({ buffer }) => buffer === output.buffers[0])).toBe(true);
   player.stop();
+  expect(output.strokes.every(({ disconnect }) => disconnect.mock.calls.length === 1)).toBe(true);
+  expect(output.close).toHaveBeenCalledOnce();
 });
 
 test("the 64-voice limit counts a Dead stroke only while it can sound", async () => {

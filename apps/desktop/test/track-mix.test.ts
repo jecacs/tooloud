@@ -168,10 +168,29 @@ test("updates the pending mix, routes simultaneous unisons and keeps the same bu
 
   output.currentTime = 0.04;
   await vi.advanceTimersByTimeAsync(20);
-  expect(output.gains).toHaveLength(9);
-  expect(output.gains[7]?.connect.mock.calls).toEqual([[leftA], [rightA]]);
-  expect(output.gains[8]?.connect.mock.calls).toEqual([[leftB], [rightB]]);
-  expect(output.voices.map(({ start }) => start.mock.calls)).toEqual([[[0.03]], [[0.03]], [[0.13]], [[0.13]]]);
+  expect(output.gains).toHaveLength(11);
+  expect(output.gains.slice(7).map(({ connect }) => connect.mock.calls)).toEqual([
+    [[leftA], [rightA]],
+    [[leftB], [rightB]],
+    [[leftA], [rightA]],
+    [[leftB], [rightB]],
+  ]);
+  expect(output.voices.map(({ start }) => start.mock.calls)).toEqual([
+    [[0.03]],
+    [[0.03]],
+    [[0.13]],
+    [[0.13]],
+    [[0.23]],
+    [[0.23]],
+  ]);
+  expect(output.voices.map(({ stop }) => stop.mock.calls)).toEqual([
+    [[0.12]],
+    [[0.08]],
+    [[0.22]],
+    [[0.18]],
+    [[0.32]],
+    [[0.28]],
+  ]);
 
   player.setTrackMix(mix({ solo: true, pan: -100 }, { solo: true, muted: true }));
   expect(leftA?.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 0.055);
