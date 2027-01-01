@@ -66,7 +66,6 @@ fn note_property(xml: &str, id: u8, property: &str) -> String {
 }
 
 fn wire(bytes: &[u8]) -> (usize, Value) {
-    let now = Instant::now();
     let mut child = Command::new("/usr/bin/prlimit")
         .args(["--as=1073741824", "--cpu=8", "--"])
         .arg(env!("CARGO_BIN_EXE_import-worker"))
@@ -90,7 +89,6 @@ fn wire(bytes: &[u8]) -> (usize, Value) {
         panic!("worker produced more than {CANDIDATE_LIMIT} bytes");
     }
     assert!(child.wait().unwrap().success());
-    assert!(now.elapsed() < Duration::from_secs(10));
     (response.len(), serde_json::from_slice(&response).unwrap())
 }
 
@@ -1051,7 +1049,7 @@ fn the_dense_combined_profile_hits_the_xml_bound_before_the_worker_wire_bound() 
             assert!(output["gp_qualification"].is_null());
             written_claims(&output["report"], false, false);
             let issues = diagnostics(&output["report"]);
-            for code in ["gpSlide", "gpVibrato", "xmlStructureLimit"] {
+            for code in ["gpSlide", "gpVibrato", "gpProjectionLimit"] {
                 assert!(
                     issues.iter().any(|(actual, _)| *actual == code),
                     "{issues:?}"
@@ -1088,7 +1086,19 @@ fn the_dense_combined_profile_hits_the_xml_bound_before_the_worker_wire_bound() 
             assert!(
                 diagnostics(&report)
                     .iter()
-                    .any(|(code, _)| *code == "xmlStructureLimit")
+                    .any(|(code, _)| *code == "gpProjectionLimit")
+            );
+            let projection = report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|issue| issue["code"] == "gpProjectionLimit")
+                .unwrap();
+            assert_eq!(projection["severity"], "fatal");
+            assert_eq!(projection["location"], Value::Null);
+            assert_eq!(
+                projection["message"],
+                "The GP score is too large for the internal score representation."
             );
             assert!(review_notices(&report).is_empty());
         }

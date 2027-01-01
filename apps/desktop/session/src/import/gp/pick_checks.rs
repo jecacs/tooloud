@@ -231,14 +231,32 @@ fn pick_stroke_unowned_declaration_survives_other_technique_qualification() {
     assert_ne!(misplaced, vibrato);
     let denied = parse_gp("unowned.gp", &misplaced).prepare();
     assert!(!denied.report.editable, "{:?}", denied.report);
-    assert!(
-        denied
-            .report
-            .diagnostics
-            .iter()
-            .any(|issue| issue.code == "gpPickStrokeDeclaration")
+    assert_eq!(denied.report.fatal, 0);
+    let primary = &denied.report.diagnostics[0];
+    assert!(primary.review_only_cause);
+    assert_eq!(primary.code, "gpVibrato");
+    assert_eq!(
+        primary.location,
+        Some(Location {
+            part: 1,
+            staff: 1,
+            voice: 1,
+            measure: 1,
+            element: 1
+        })
     );
-    assert_eq!(denied.report.diagnostics[0].code, "gpVibrato");
+    let unowned = denied
+        .report
+        .diagnostics
+        .iter()
+        .find(|issue| issue.code == "gpPickStrokeDeclaration")
+        .unwrap();
+    assert_eq!(
+        unowned.message,
+        "A GP pick stroke declaration is malformed, misplaced or has no written occurrence."
+    );
+    assert_eq!(unowned.location, None);
+    assert!(!unowned.review_only_cause);
 }
 
 #[test]

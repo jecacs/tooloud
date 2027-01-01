@@ -2,7 +2,7 @@
 
 use std::collections::btree_map::Entry;
 
-use super::super::{pair, vibrato::Declaration};
+use super::super::vibrato::Declaration;
 use super::{
     references::{BeatSource, StaffBar},
     track::{Strengths, Track},
@@ -108,19 +108,12 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                 "GP staff-bar markings are outside the editable profile.",
                 |field| layout_metadata(field, identified, BarLayer::Staff, review, bar_location),
             );
-            if self.mixed {
+            if self.paired {
                 for message in std::mem::take(&mut losses) {
                     track.losses.entry(message).or_insert(bar_location);
                 }
             }
             let clef = required(bar.node, "Clef")?;
-            if self.paired
-                && !self.mixed
-                && plain_field(clef)
-                && matches!(clef.text(), "Neutral" | "F4" | "C4" | "C3")
-            {
-                return Err(pair::ineligible());
-            }
             if clef.text() != "G2" || self.paired && !plain_field(clef) {
                 return Err(problem("gpClef", "The GP guitar needs a treble clef."));
             }
@@ -131,7 +124,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             &mut losses,
             "GP voice markings are outside the editable profile.",
         );
-        if self.mixed {
+        if self.paired {
             let location = Location {
                 voice: ordinal,
                 ..bar_location
@@ -145,6 +138,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         let mut beats = Vec::new();
         for (index, id) in refs(voice, "Beats")?.enumerate() {
             if let Some(beat) = track.checked_beats.get(id) {
+                track.chord_label_occurrences += usize::from(beat.has_chord_label);
                 beats.push(beat.clone());
                 continue;
             }
@@ -156,11 +150,12 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             let beat = self
                 .read_beat(&sources[id], track, &mut losses, location)
                 .map_err(|issue| located(issue, location))?;
-            if self.mixed {
+            if self.paired {
                 for message in std::mem::take(&mut losses) {
                     track.losses.entry(message).or_insert(location);
                 }
             }
+            track.chord_label_occurrences += usize::from(beat.has_chord_label);
             track.checked_beats.insert(id, beat.clone());
             beats.push(beat);
         }
@@ -186,6 +181,22 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         let identified = modern::identified(self.format);
         let gpx = self.format == SourceFormat::Gp6;
         let beat_node = source.node;
+        if self.paired && !self.mixed {
+            if beat_node.child("Chord").is_some() {
+                return Err(problem(
+                    "gpChordDisplay",
+                    "A single paired GP guitar cannot use chord labels or diagrams.",
+                )
+                .at(location));
+            }
+            if beat_node.child("Slashed").is_some() {
+                return Err(problem(
+                    "gpSlash",
+                    "A single paired GP guitar cannot use slash notation.",
+                )
+                .at(location));
+            }
+        }
         let beat_text = (self.format == SourceFormat::Gp7 && self.explicit_modern_version)
             .then(|| annotations::read_text(beat_node))
             .flatten();
@@ -308,9 +319,12 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             }
             notes.push(parsed);
         }
-        if identified
-            && let Some(chord) = optional(beat_node, "Chord").map_err(|issue| issue.at(location))?
-        {
+        let chord = if identified {
+            optional(beat_node, "Chord").map_err(|issue| issue.at(location))?
+        } else {
+            None
+        };
+        if let Some(chord) = chord {
             if !plain_field(chord) || !track.diagrams.contains(chord.text()) || notes.is_empty() {
                 return Err(problem(
                     "gpChordReference",
@@ -377,6 +391,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                     })
                 && (!notes.is_empty() || beat_node.child("Notes").is_none()),
             notes,
+            has_chord_label: chord.is_some(),
             pick_stroke: source.pick_stroke,
             beat_text,
             vibrato: Declaration::read(
@@ -636,7 +651,12 @@ fn read_rhythm(
             Ok([read(element, "num")?, read(element, "den")?])
         })
         .transpose()?;
-    let base = base.ok_or_else(pair::ineligible)?;
+    let base = base.ok_or_else(|| {
+        problem(
+            "gpRhythm",
+            "A GP note value is outside the paired rhythm profile.",
+        )
+    })?;
     Ok(Rhythm { base, dots, tuplet })
 }
 
@@ -875,7 +895,10 @@ fn read_dynamic(node: &Node, paired: bool) -> Result<DynamicData, Issue> {
         | "FP" | "RF" | "RFZ" | "SFZ" | "SFFZ" | "FZ" | "N" | "PF" | "SFZP"
             if paired && plain_field(node) =>
         {
-            return Err(pair::ineligible());
+            return Err(problem(
+                "gpDynamic",
+                "A GP dynamic marking is outside the paired dynamic profile.",
+            ));
         }
         _ => {
             return Err(problem(

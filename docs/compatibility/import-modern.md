@@ -14,6 +14,8 @@ The review lists omitted source labels, chord diagrams, page and staff layout, t
 
 Changes in written tempo, dynamics beyond these profiles, tempo ramps, active playback preferences, unsupported guitar techniques and unrepresentable markings remain review-only or cause a structural refusal. Contradictions in source position, spelling, instrument or transposition may prevent projection. Chord diagrams cannot supply missing sounded notes. MusicXML and unidentified GP-family scores keep their existing marking policy. An unidentified GP-family score with a chord symbol remains available in review and cannot replace the current score. The [import worker limits](s3-import.md#resource-and-protocol-bounds), [preview scope](song-preview.md#scope-and-limits) and [storage contract](song-storage.md) apply.
 
+An otherwise eligible ordinary GP5, GP6, GP7 or GP8 score can open with a checked, explicit minor key declaration. The key signature and written notes are preserved. The review identifies the first minor bar and explains that the mode label is omitted. The separate profiles for [changing dynamics](gp7-dynamics.md), [paired voices](gp8-paired-voices.md) and verified techniques keep their own key and routing requirements.
+
 See [track qualification](gp-track-qualification.md) for the later multipart checks.
 
 ## Standard guitar with Overdrive

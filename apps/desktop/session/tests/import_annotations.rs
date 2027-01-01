@@ -19,6 +19,10 @@ use zip::write::SimpleFileOptions;
 #[path = "support/gp6_containers.rs"]
 mod gp6_containers;
 
+#[path = "support/import_blocker.rs"]
+mod import_blocker;
+use import_blocker::Blocker;
+
 const PLAIN: &[u8] = include_bytes!("../../../../tests/fixtures/import/beat-annotations/plain.gp");
 const TEXT: &[u8] = include_bytes!("../../../../tests/fixtures/import/beat-annotations/text.gp");
 const CDATA: &[u8] =
@@ -247,17 +251,34 @@ fn accept(
     (token, report, accepted)
 }
 
-fn blocked(host: &mut Host, from: &Value, name: &str, data: &[u8], generation: u32) {
+const OPENING_BAR: Option<[u16; 5]> = Some([1, 1, 0, 1, 0]);
+const FIRST_ATTACK: Option<[u16; 5]> = Some([1, 1, 1, 1, 1]);
+const BAR_MARKINGS: &str =
+    "GP bar markings or navigation beyond ordinary repeats are outside the editable profile.";
+const BEAT_FIELDS: Blocker = Blocker::review_only(
+    "gpProfile",
+    "GP beat techniques, effects or formatting beyond written dynamics are outside the editable profile.",
+    OPENING_BAR,
+);
+const PICK_FIELDS: Blocker = Blocker::review_only(
+    "gpProfile",
+    "GP beat pick stroke directions are outside the editable profile.",
+    FIRST_ATTACK,
+);
+
+fn blocked(
+    host: &mut Host,
+    from: &Value,
+    name: &str,
+    data: &[u8],
+    generation: u32,
+    expected: Blocker,
+) -> Value {
     let (token, report) = review(host, from, name, data, generation);
     assert!(!report.to_string().contains(PRIVATE_WORD), "{name}");
     assert_eq!(report["editable"], false, "{name}: {report}");
     assert_eq!(capability(&report, "gpBeatText"), 0, "{name}: {report}");
-    assert!(
-        diagnostics(&report)
-            .iter()
-            .any(|issue| { issue["severity"] == "fatal" || issue["reviewOnlyCause"] == true }),
-        "{name}: {report}"
-    );
+    expected.check(&report, name);
 
     let request = approval(&token, 10 + generation);
     refuse(host, request.clone(), "importNotEditable", name);
@@ -274,6 +295,7 @@ fn blocked(host: &mut Host, from: &Value, name: &str, data: &[u8], generation: u
     refuse(host, status(&token), "staleImport", name);
     refuse(host, request, "staleImport", name);
     assert_eq!(read(host, from), *from, "{name}");
+    report
 }
 
 fn bars(page: &Value) -> &[Value] {
@@ -764,7 +786,14 @@ fn independently_supported_complete_layout_and_text_rules_cannot_be_combined() {
             if text { 3 } else { 0 }
         );
     }
-    blocked(&mut host, &original, "mixed.gp", &package(&mixed), 3);
+    blocked(
+        &mut host,
+        &original,
+        "mixed.gp",
+        &package(&mixed),
+        3,
+        Blocker::review_only("gpProfile", BAR_MARKINGS, None),
+    );
 }
 
 #[test]
@@ -843,7 +872,23 @@ fn malformed_or_competing_padded_rules_keep_the_existing_document_and_review() {
     let mut host = Host::default();
     let original = protected_score(&mut host);
     for (index, (name, xml)) in cases.into_iter().enumerate() {
-        blocked(&mut host, &original, name, &package(&xml), index as u32 + 1);
+        let expected = if name == "damaged-blank.gp" {
+            Blocker::fatal(
+                "gpVoice",
+                "A GP staff bar has no first voice. Voice 1 needs explicit notes or rests.",
+                Some([1, 1, 0, 4, 0]),
+            )
+        } else {
+            Blocker::fatal("gpProfile", BAR_MARKINGS, None)
+        };
+        blocked(
+            &mut host,
+            &original,
+            name,
+            &package(&xml),
+            index as u32 + 1,
+            expected,
+        );
     }
 }
 
@@ -932,7 +977,23 @@ fn malformed_hidden_and_unsupported_beat_text_keeps_the_existing_document_and_re
     let mut generation = 1;
     for (name, field) in invalid_fields {
         let xml = replace(&text, LIGHTLY, &field);
-        blocked(&mut host, &original, name, &package(&xml), generation);
+        let expected = if name == "namespace.gp" {
+            Blocker::fatal(
+                "unsupportedXmlNamespace",
+                "The GPIF payload must use unqualified element names without a default namespace.",
+                None,
+            )
+        } else {
+            BEAT_FIELDS
+        };
+        blocked(
+            &mut host,
+            &original,
+            name,
+            &package(&xml),
+            generation,
+            expected,
+        );
         generation += 1;
     }
 
@@ -941,11 +1002,6 @@ fn malformed_hidden_and_unsupported_beat_text_keeps_the_existing_document_and_re
         &text,
         "<GPVersion>7.2</GPVersion>",
         "<GPVersion>8.1.4</GPVersion>",
-    );
-    let gp6 = replace(
-        &text,
-        "<GPVersion>7.2</GPVersion>",
-        "<GPVersion>6.1.4</GPVersion>",
     );
     let pick = r#"<Property name="PickStroke"><Direction>Up</Direction></Property>"#;
     let palm = r#"<Property name="PalmMuted"><Enable/></Property>"#;
@@ -1029,16 +1085,89 @@ fn malformed_hidden_and_unsupported_beat_text_keeps_the_existing_document_and_re
         ("gp8.gp", gp8),
     ];
     for (name, xml) in cases {
-        blocked(&mut host, &original, name, &package(&xml), generation);
+        let expected = match name {
+            "orphan.gp" => Blocker::review_only(
+                "gpProfile",
+                "The GPIF contains unreferenced score definitions outside the projected score.",
+                None,
+            ),
+            "root-text.gp" => Blocker::review_only(
+                "gpProfile",
+                "The GPIF contains score metadata, presentation or assets outside the editable profile.",
+                None,
+            ),
+            "note-text.gp" => Blocker::review_only(
+                "gpProfile",
+                "GP note markings or techniques outside pitches and positions are excluded.",
+                OPENING_BAR,
+            ),
+            "header-text.gp" => Blocker::review_only(
+                "gpBeatTextDeclaration",
+                "A GP beat text declaration is malformed, misplaced or has no written occurrence.",
+                None,
+            ),
+            "pick-stroke.gp" => PICK_FIELDS,
+            "out-of-range.gp" => Blocker::fatal(
+                "gpFingeringConflict",
+                "An encoded GP pitch or position disagrees with the source fingering.",
+                FIRST_ATTACK,
+            ),
+            "minor.gp" => Blocker::review_only(
+                "keyMode",
+                "The key signature is preserved. Its mode 'minor' is not stored separately.",
+                Some([1, 0, 0, 1, 0]),
+            ),
+            _ => BEAT_FIELDS,
+        };
+        let report = blocked(
+            &mut host,
+            &original,
+            name,
+            &package(&xml),
+            generation,
+            expected,
+        );
+        if let Some((code, element)) = match name {
+            "palm-mute.gp" => Some(("gpPalmMute", 1)),
+            "dynamic.gp" => Some(("gpDynamic", 2)),
+            _ => None,
+        } {
+            assert!(
+                diagnostics(&report).iter().any(|issue| {
+                    issue["code"] == code
+                        && issue["location"]
+                            == json!({"part":1,"staff":1,"voice":1,"measure":1,"element":element})
+                }),
+                "{name}: {report}"
+            );
+        }
         generation += 1;
     }
-    let gpx = gp6_containers::filesystem(&[("score.gpif", gp6.as_bytes())]);
+    let legacy = include_str!("../../../../tests/fixtures/import/legacy/open-e.gpif");
+    let legacy_archive = |xml: &str| {
+        gp6_containers::compressed(
+            &gp6_containers::filesystem(&[("score.gpif", xml.as_bytes())]),
+            &[],
+        )
+    };
+    let (token, known_open) = review(
+        &mut host,
+        &original,
+        "legacy-plain.gpx",
+        &legacy_archive(legacy),
+        generation,
+    );
+    assert_eq!(known_open["editable"], true, "{known_open}");
+    call(&mut host, json!({"call":"importCancel","token":token}));
+    let legacy_text = insert_beat(legacy, 0, &hidden_text);
+    let gpx = legacy_archive(&legacy_text);
     blocked(
         &mut host,
         &original,
         "legacy.gpx",
-        &gp6_containers::compressed(&gpx, &[]),
-        generation,
+        &gpx,
+        generation + 1,
+        BEAT_FIELDS,
     );
 }
 
@@ -1070,6 +1199,7 @@ fn malformed_metadata_text_cannot_disappear_inside_pick_stroke_qualification() {
         "pick-strokes-hidden-text.gp",
         &package(&hidden),
         2,
+        PICK_FIELDS,
     );
 }
 
@@ -1118,5 +1248,12 @@ fn beat_text_limit_counts_written_occurrences_instead_of_definitions() {
             .all(|(index, owner)| *owner == (index, "1", CDATA_TEXT))
     );
     let beyond = package(&repeated_cdata_score(&xml, 129));
-    blocked(&mut host, &original, "over-limit.gp", &beyond, 2);
+    blocked(
+        &mut host,
+        &original,
+        "over-limit.gp",
+        &beyond,
+        2,
+        BEAT_FIELDS,
+    );
 }

@@ -173,7 +173,7 @@ fn paired_model_and_generated_xml_keep_positions_spelling_and_roles() {
 #[test]
 fn a_changed_generated_opening_tempo_cannot_prepare() {
     let mut source = Source::new(SourceFormat::GpFamily, "two-voices.gp", EXERCISE);
-    let (mut projection, qualification, _) =
+    let (mut projection, qualification, _, _) =
         load(&mut source, EXERCISE, &mut Review::default()).unwrap();
     let altered = projection.xml.replacen(
         "<per-minute>120</per-minute>",

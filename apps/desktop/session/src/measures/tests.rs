@@ -1,10 +1,13 @@
 use librecompose_project_core::{
-    Alteration, CommandService, EventId, Fingering, Fret, FrettedInstrument, Note, NoteId,
-    NoteValue, OperationId, ProjectId, Rational, Request, Score, SessionId, SpelledPitch, StaffId,
-    Step, StringNumber, Voice, VoiceNumber,
+    Alteration, CommandService, EventId, Fingering, Fret, FrettedInstrument, GraceEvent,
+    GraceEventId, GraceKind, Note, NoteId, NoteValue, OperationId, PerformancePosition, ProjectId,
+    Rational, Request, Score, SessionId, SpelledPitch, StaffId, Step, StringNumber, TempoChange,
+    TempoMap, TempoMark, Voice, VoiceNumber, WrittenTempo,
 };
+use serde_json::{Value as Json, json};
 
 use super::*;
+use crate::{Host, import_session::import_page};
 
 fn measure(number: usize) -> MeasureId {
     MeasureId::new(number as u128).unwrap()
@@ -432,4 +435,314 @@ fn reordered_tracks_receive_distinct_music_in_the_original_staff_and_voice() {
     assert_eq!(service.snapshot().score(), reordered.score());
     submit(&mut service, 3, Action::Redo);
     assert_eq!(service.snapshot().score(), Some(&pasted));
+}
+
+fn regular_grid(bars: usize) -> Timeline {
+    Timeline::new(
+        (1..=bars).map(|number| {
+            Measure::with_time_signature(measure(number), TimeSignature::COMMON_TIME)
+        }),
+    )
+    .unwrap()
+}
+
+fn open_pitched(timeline: Timeline, voice: Voice) -> (Host, Json) {
+    let staff = Staff::new(staff_id(1), [voice]).unwrap();
+    let part = Part::new(
+        PartId::new(1).unwrap(),
+        InstrumentAssignment::piano(),
+        [staff],
+    )
+    .unwrap();
+    let project = Project::new(
+        ProjectId::new(1).unwrap(),
+        timeline,
+        Some(Score::new([part]).unwrap()),
+    )
+    .unwrap();
+    let mut host = Host::default();
+    let page = host.open_project(project, &import_page()).unwrap();
+    (host, serde_json::to_value(page).unwrap())
+}
+
+fn bar_action(page: &Json, command: &str, number: usize) -> Json {
+    let endpoint = &page["score"]["measures"][number - 1];
+    assert_eq!(endpoint["number"], number);
+    let bar = json!({"measure": endpoint["measure"], "number": number});
+    json!({"do": "bars", "command": command, "from": bar, "to": bar})
+}
+
+fn bar_reply(host: &mut Host, page: &Json, op: u128, command: &str, number: usize) -> Json {
+    submit_reply(host, page, op, bar_action(page, command, number))
+}
+
+fn submit_reply(host: &mut Host, page: &Json, op: u128, action: Json) -> Json {
+    let caret = &page["stops"][page["caret"].as_u64().unwrap() as usize];
+    let call = json!({
+        "call": "submit",
+        "page": {
+            "first": 1, "count": 16, "voice": 1, "step": {"base": "quarter", "dots": 0},
+            "caret": {"measure": caret["measure"], "onset": caret["onset"]},
+        },
+        "intent": {
+            "session": page["score"]["session"], "expected": page["score"]["revision"],
+            "operation": format!("{op:032x}"),
+            "action": action,
+        },
+    });
+    let answer: Json = serde_json::from_str(&host.answer(&call.to_string())).unwrap();
+    assert!(answer.get("ok").is_some(), "{answer}");
+    answer["ok"].clone()
+}
+
+fn refused_bar(reply: &Json, before: &Json, reason: &str, message: &str) {
+    assert_eq!(reply["reply"]["result"], "refused", "{reply}");
+    assert_eq!(
+        reply["reply"]["refusal"],
+        json!({"reason": reason, "message": message, "choices": []})
+    );
+    assert_eq!(&reply["page"], before);
+}
+
+#[test]
+fn bar_changes_protect_independent_written_and_resolved_tempos() {
+    let opening_tempo = WrittenTempo::new(
+        MeasurePosition::new(measure(1), LocalOffset::ZERO),
+        TempoMark::DEFAULT,
+    );
+    let timeline = regular_grid(3)
+        .with_written_tempos([opening_tempo])
+        .unwrap();
+    let voice = || Voice::new(VoiceNumber::new(1).unwrap(), []).unwrap();
+    let later_tempo = TempoMark::new(
+        WrittenValue::new(NoteValue::Quarter, 0).unwrap(),
+        Rational::new(90, 1).unwrap(),
+    )
+    .unwrap();
+    let changing = timeline.clone().with_tempo(
+        TempoMap::new([
+            TempoChange::new(PerformancePosition::ORIGIN, TempoMark::DEFAULT),
+            TempoChange::new(
+                PerformancePosition::new(Rational::new(4, 1).unwrap()),
+                later_tempo,
+            ),
+        ])
+        .unwrap(),
+    );
+    let delete_message = "This deletion would change authored tempo context. Choose bars without affecting the tempo.";
+
+    let (mut host, page) = open_pitched(timeline.clone(), voice());
+    let copied = bar_reply(&mut host, &page, 1, "copy", 2);
+    assert_eq!(copied["reply"]["result"], "done");
+    let before = &copied["page"];
+    assert_eq!(before["clipboard"]["count"], 1);
+    refused_bar(
+        &bar_reply(&mut host, before, 2, "delete", 1),
+        before,
+        "barTempoUnsupported",
+        delete_message,
+    );
+    let deleted = bar_reply(&mut host, before, 2, "delete", 3);
+    assert_eq!(deleted["reply"]["result"], "done");
+    assert_eq!(deleted["page"]["score"]["measureCount"], 2);
+    assert_eq!(deleted["page"]["clipboard"], before["clipboard"]);
+
+    let (mut host, page) = open_pitched(timeline, voice());
+    let inserted = bar_reply(&mut host, &page, 1, "insertAfter", 2);
+    assert_eq!(inserted["reply"]["result"], "done");
+    assert_eq!(inserted["page"]["score"]["measureCount"], 4);
+
+    let (mut host, page) = open_pitched(changing, voice());
+    let copied = bar_reply(&mut host, &page, 1, "copy", 2);
+    assert_eq!(copied["reply"]["result"], "done");
+    let before = &copied["page"];
+    assert_eq!(before["clipboard"]["count"], 1);
+    refused_bar(
+        &bar_reply(&mut host, before, 2, "delete", 3),
+        before,
+        "barTempoUnsupported",
+        delete_message,
+    );
+    refused_bar(
+        &bar_reply(&mut host, before, 2, "insertAfter", 2),
+        before,
+        "barTempoUnsupported",
+        "Adding bars here would change authored tempo context. Choose a position after the opening tempo.",
+    );
+}
+
+#[test]
+fn insertion_fills_the_last_grid_slot_then_refuses_the_next_bar() {
+    let voice = Voice::new(VoiceNumber::new(1).unwrap(), []).unwrap();
+    let (mut host, original) = open_pitched(regular_grid(65_535), voice);
+    let copied = bar_reply(&mut host, &original, 1, "copy", 1);
+    assert_eq!(copied["reply"]["result"], "done");
+    let page = &copied["page"];
+    let inserted = bar_reply(&mut host, page, 2, "insertAfter", 1);
+    assert_eq!(inserted["reply"]["result"], "done");
+    let full = &inserted["page"];
+    assert_eq!(full["score"]["measureCount"], 65_536);
+    assert_eq!(full["canUndo"], true);
+    assert_eq!(full["clipboard"], page["clipboard"]);
+    refused_bar(
+        &bar_reply(&mut host, full, 3, "insertAfter", 1),
+        full,
+        "barGridLimit",
+        "The written score cannot hold that many bars. Delete some bars or insert fewer.",
+    );
+
+    let undone = submit_reply(&mut host, full, 3, json!({"do": "undo"}));
+    assert_eq!(undone["reply"]["result"], "done");
+    assert_eq!(undone["reply"]["change"]["kind"], "undone");
+    let undone = &undone["page"];
+    assert_eq!(undone["score"]["measureCount"], 65_535);
+    assert_eq!(undone["score"]["measures"], page["score"]["measures"]);
+    assert_eq!(undone["score"]["parts"], page["score"]["parts"]);
+    assert_eq!(undone["clipboard"], page["clipboard"]);
+    assert_eq!(undone["canUndo"], false);
+    assert_eq!(undone["canRedo"], true);
+
+    let redone = submit_reply(&mut host, undone, 4, json!({"do": "redo"}));
+    assert_eq!(redone["reply"]["result"], "done");
+    assert_eq!(redone["reply"]["change"]["kind"], "redone");
+    let redone = &redone["page"];
+    assert_eq!(redone["score"]["measureCount"], 65_536);
+    assert_eq!(redone["score"]["measures"], full["score"]["measures"]);
+    assert_eq!(redone["score"]["parts"], full["score"]["parts"]);
+    assert_eq!(redone["clipboard"], page["clipboard"]);
+}
+
+#[test]
+fn capture_refuses_an_authored_grace_event() {
+    let position = MeasurePosition::new(measure(1), LocalOffset::ZERO);
+    let tone = |id| {
+        Note::pitched(
+            NoteId::new(id).unwrap(),
+            SpelledPitch::new(Step::C, Alteration::Natural, 4).unwrap(),
+        )
+    };
+    let event = Event::new(
+        EventId::new(1).unwrap(),
+        position,
+        WrittenValue::new(NoteValue::Quarter, 0).unwrap(),
+        tone(1),
+    )
+    .unwrap();
+    let voice = Voice::new(VoiceNumber::new(1).unwrap(), [event]).unwrap();
+    let (mut host, page) = open_pitched(regular_grid(2), voice.clone());
+    let copied = bar_reply(&mut host, &page, 1, "copy", 1);
+    assert_eq!(copied["reply"]["result"], "done");
+    assert_eq!(copied["page"]["clipboard"]["count"], 1);
+    let grace = GraceEvent::new(
+        GraceEventId::new(1).unwrap(),
+        position,
+        0,
+        GraceKind::Acciaccatura,
+        WrittenValue::new(NoteValue::Eighth, 0).unwrap(),
+        tone(2),
+    )
+    .unwrap();
+    let (mut host, page) = open_pitched(regular_grid(2), voice.with_grace_events([grace]).unwrap());
+    refused_bar(
+        &bar_reply(&mut host, &page, 1, "copy", 1),
+        &page,
+        "barGraceUnsupported",
+        "Bar editing cannot preserve grace notes in this score.",
+    );
+}
+
+#[test]
+fn capture_preserves_a_clipboard_when_the_next_chord_has_seventeen_tones() {
+    let events = [(1, 16), (2, 17)].map(|(bar, count)| {
+        let tones = (0..count).map(|index| {
+            let steps = [
+                Step::C,
+                Step::D,
+                Step::E,
+                Step::F,
+                Step::G,
+                Step::A,
+                Step::B,
+            ];
+            Note::pitched(
+                NoteId::new(bar as u128 * 100 + index as u128).unwrap(),
+                SpelledPitch::new(
+                    steps[index % steps.len()],
+                    Alteration::Natural,
+                    bar as i8 + 2 + (index / steps.len()) as i8,
+                )
+                .unwrap(),
+            )
+        });
+        Event::chord(
+            EventId::new(bar as u128).unwrap(),
+            MeasurePosition::new(
+                measure(bar),
+                LocalOffset::new(Rational::new(1, 1).unwrap()).unwrap(),
+            ),
+            WrittenValue::new(NoteValue::Quarter, 0).unwrap(),
+            tones,
+        )
+        .unwrap()
+    });
+    let voice = Voice::new(VoiceNumber::new(1).unwrap(), events).unwrap();
+    let (mut host, original) = open_pitched(regular_grid(3), voice);
+    let copied = bar_reply(&mut host, &original, 1, "copy", 1);
+    assert_eq!(copied["reply"]["result"], "done");
+    let page = &copied["page"];
+    assert_eq!(page["clipboard"]["count"], 1);
+    refused_bar(
+        &bar_reply(&mut host, page, 2, "copy", 2),
+        page,
+        "barChordLimit",
+        "Copy at most 16 notes in each chord.",
+    );
+
+    let bars = &page["score"]["parts"][0]["staves"][0]["bars"];
+    assert!(
+        bars[2]["voices"][0]["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|cell| cell["kind"] == "space")
+    );
+    let mut paste = bar_action(page, "paste", 3);
+    paste["clipboard"] = page["clipboard"]["token"].clone();
+    let pasted = submit_reply(&mut host, page, 2, paste);
+    assert_eq!(pasted["reply"]["result"], "done", "{}", pasted["reply"]);
+    let pasted = &pasted["page"];
+    let pasted_bars = &pasted["score"]["parts"][0]["staves"][0]["bars"];
+    assert_eq!(pasted["clipboard"], page["clipboard"]);
+    assert_eq!(pasted["score"]["measures"], page["score"]["measures"]);
+    assert_eq!(pasted_bars[0], bars[0]);
+    assert_eq!(pasted_bars[1], bars[1]);
+    assert_eq!(pasted_bars[2]["measure"], bars[2]["measure"]);
+    let voice = &pasted_bars[2]["voices"][0];
+    assert_eq!(voice["voice"], 1);
+    let mut sounding = voice["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|cell| cell["kind"] != "space");
+    let chord = sounding.next().expect("pasted quarter-note chord in bar 3");
+    assert!(sounding.next().is_none());
+    assert_eq!(chord["onset"], "1");
+    assert_eq!(chord["kind"], "notes");
+    assert_eq!(
+        chord["value"],
+        json!({"base": "quarter", "dots": 0, "tuplet": null})
+    );
+    let mut pitches: Vec<_> = chord["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| note["midi"].as_u64().unwrap())
+        .collect();
+    pitches.sort_unstable();
+    assert_eq!(
+        pitches,
+        [
+            48, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72, 74
+        ]
+    );
 }

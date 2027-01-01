@@ -53,6 +53,7 @@ pub(super) struct Gpif {
     pub pick_static_sound: Option<Issue>,
     pub has_diagram_catalog: bool,
     pub has_competing_pick_techniques: bool,
+    pub has_unchecked_minor_key: bool,
     pub pickup: bool,
     pub bars: Vec<Bar>,
     pub review: Review,
@@ -258,6 +259,7 @@ pub(super) struct Beat {
     pub dynamic: Option<DynamicData>,
     pub plain_quarter: bool,
     pub simple_rhythm: bool,
+    pub(super) has_chord_label: bool,
     pub vibrato: vibrato::Declaration,
     pub pick_stroke: Option<PickStroke>,
     pub beat_text: Option<BeatText>,
@@ -620,6 +622,7 @@ fn read_tracks(
     Ok(tracks
         .into_iter()
         .map(|mut track| {
+            track.describe_chord_omissions();
             for (message, location) in track.losses {
                 if message == events::PICK_LOSS
                     || message == events::BEAT_FIELDS_LOSS && track.guitar.pick_eligible_fields
@@ -753,32 +756,44 @@ fn read_score<'a>(
         }
     } else if paired {
         let guitar = &tracks[0].guitar;
-        if pickup
-            || guitar.capo != 0
-            || guitar.checked_electric
-            || guitar.tuning != track::STANDARD_TUNING
-            || !opening()
-                .ok()
-                .flatten()
-                .is_some_and(pair::valid_quarter_tempo)
-        {
-            return Err(references::additional_voice().at(Location {
-                part: 1,
-                staff: 1,
+        let staff = Location {
+            part: 1,
+            staff: 1,
+            ..Location::default()
+        };
+        if pickup {
+            return Err(problem(
+                "gpVoice",
+                "Paired GP guitars need full written bars throughout.",
+            )
+            .at(Location {
                 measure: 1,
-                ..Location::default()
+                ..staff
             }));
         }
-        if !tracks[0].guitar.ordinary_program {
-            return Err(super::pair::ineligible());
+        if guitar.capo != 0 || guitar.tuning != track::STANDARD_TUNING {
+            return Err(problem(
+                "gpVoice",
+                "Paired GP guitars need standard six-string tuning and no capo.",
+            )
+            .at(staff));
         }
-        if graph.beats.values().any(|beat| {
-            beat.node
-                .children
-                .iter()
-                .any(|field| matches!(field.name.as_str(), "Chord" | "Slashed"))
-        }) {
-            return Err(super::pair::ineligible());
+        if guitar.checked_electric || !guitar.ordinary_program {
+            return Err(problem(
+                "gpVoice",
+                "Paired GP guitars need an explicitly declared acoustic program 24 or 25.",
+            )
+            .at(staff));
+        }
+        if !opening()?.is_some_and(pair::valid_quarter_tempo) {
+            return Err(problem(
+                "gpTempo",
+                "Paired GP guitars need an explicit, supported opening quarter-note tempo.",
+            )
+            .at(Location {
+                measure: 1,
+                ..staff
+            }));
         }
     }
     if let Some(first) = graph.blank_start
@@ -812,10 +827,8 @@ fn read_score<'a>(
             measure: index as u16 + 1,
             ..Location::default()
         };
-        let beaming = if mixed {
+        let beaming = if paired {
             paired_beaming(node, false).map_err(|issue| issue.at(measure))
-        } else if paired {
-            Ok(paired_beaming(node, false).map_err(|_| pair::ineligible())?)
         } else {
             Ok(None)
         };
@@ -838,15 +851,11 @@ fn read_score<'a>(
             beaming?.map(|rule| (rule.base, rule.groups))
         };
         if paired && (master_bar.minor || master_bar.repeat_start || master_bar.repeat_count != 0) {
-            return Err(if mixed {
-                problem(
-                    "gpVoice",
-                    "Paired GP guitars need a regular major-key timeline without repeats.",
-                )
-                .at(measure)
-            } else {
-                pair::ineligible()
-            });
+            return Err(problem(
+                "gpVoice",
+                "Paired GP guitars need a regular major-key timeline without repeats.",
+            )
+            .at(measure));
         }
         if mixed {
             check_mixed_master(node, &master_bar, measure)?;
@@ -878,13 +887,10 @@ fn read_score<'a>(
             };
             if paired {
                 let lanes = [(1, beats.as_slice()), (2, second_voice.as_slice())];
-                if !mixed
-                    && lanes.iter().any(|(_, lane)| {
-                        lane.iter()
-                            .any(|beat| !plain_paired_beat(beat) || beat.dynamic.is_none())
-                    })
-                {
-                    return Err(pair::ineligible());
+                if !mixed {
+                    for (voice, lane) in lanes {
+                        check_single_pair_beats(lane, Location { voice, ..location })?;
+                    }
                 }
                 if !empty_lists.is_empty() {
                     let voices = [staff_bar.voice, staff_bar.second_voice];
@@ -932,12 +938,7 @@ fn read_score<'a>(
                     if !mixed {
                         for (voice, lane) in lanes {
                             if let Err(issue) = complete_bar(lane, master_bar.meter, false) {
-                                return Err(match issue.code {
-                                    "gpEmptyBeat" | "gpBarOverflow" => {
-                                        issue.at(Location { voice, ..location })
-                                    }
-                                    _ => pair::ineligible(),
-                                });
+                                return Err(issue.at(Location { voice, ..location }));
                             }
                         }
                     }
@@ -970,6 +971,7 @@ fn read_score<'a>(
                 }
             }
             sounded[part] |= beats.iter().any(|beat| !beat.notes.is_empty());
+            track.guitar.has_unchecked_minor_key |= master_bar.unchecked_minor_key;
             track.guitar.bars.push(Bar {
                 meter: master_bar.meter,
                 key: master_bar.key,
@@ -1151,6 +1153,58 @@ pub(super) fn plain_paired_chord(beat: &Beat) -> bool {
         && beat.notes.iter().all(plain_paired_tone)
 }
 
+const PAIRED_DYNAMIC_REQUIRED: &str =
+    "Paired GP guitars need a written dynamic on every note and rest.";
+
+fn check_pair_note_mark(note: &Note, location: Location) -> Result<(), Issue> {
+    if let Some(mark) = note.mark {
+        let (code, name) = mark.diagnostic();
+        return Err(
+            problem(code, format!("Paired GP guitars cannot use {name} marks.")).at(location),
+        );
+    }
+    if note.tie.is_present() {
+        return Err(ties::source_error(
+            "Paired GP guitars cannot use written ties.",
+            location,
+        ));
+    }
+    Ok(())
+}
+
+fn check_single_pair_beats(lane: &[Beat], location: Location) -> Result<(), Issue> {
+    for (index, beat) in lane.iter().enumerate() {
+        let location = Location {
+            element: index as u32 + 1,
+            ..location
+        };
+        if beat.notes.len() > 1 {
+            return Err(problem(
+                "gpVoice",
+                "A single paired GP guitar needs one ordinary tone or a written rest per beat.",
+            )
+            .at(location));
+        }
+        if let [note] = beat.notes.as_slice() {
+            check_pair_note_mark(note, location)?;
+            if note.concert.is_none() || note.written.is_none() {
+                return Err(problem(
+                    "gpPitch",
+                    "Paired GP guitars need explicit concert and written spelling.",
+                )
+                .at(location));
+            }
+        }
+        if beat.rhythm.tuplet.is_some() {
+            return Err(problem("gpRhythm", "Paired GP guitars cannot use tuplets.").at(location));
+        }
+        if beat.dynamic.is_none() {
+            return Err(problem("gpDynamic", PAIRED_DYNAMIC_REQUIRED).at(location));
+        }
+    }
+    Ok(())
+}
+
 fn check_mixed_lane(lane: &[Beat], meter: [u8; 2], location: Location) -> Result<(), Issue> {
     for (index, beat) in lane.iter().enumerate() {
         let beat_location = Location {
@@ -1158,19 +1212,7 @@ fn check_mixed_lane(lane: &[Beat], meter: [u8; 2], location: Location) -> Result
             ..location
         };
         for note in beat.notes.iter().filter(|_| beat.notes.len() <= 2) {
-            if let Some(mark) = note.mark {
-                let (code, name) = mark.diagnostic();
-                return Err(
-                    problem(code, format!("Paired GP guitars cannot use {name} marks."))
-                        .at(beat_location),
-                );
-            }
-            if note.tie.is_present() {
-                return Err(ties::source_error(
-                    "Paired GP guitars cannot use written ties.",
-                    beat_location,
-                ));
-            }
+            check_pair_note_mark(note, beat_location)?;
         }
         if !plain_paired_beat(beat) && !plain_paired_chord(beat) {
             return Err(problem(
@@ -1179,11 +1221,7 @@ fn check_mixed_lane(lane: &[Beat], meter: [u8; 2], location: Location) -> Result
             ).at(beat_location));
         }
         if beat.dynamic.is_none() {
-            return Err(problem(
-                "gpDynamic",
-                "Paired GP guitars need a written dynamic on every note and rest.",
-            )
-            .at(beat_location));
+            return Err(problem("gpDynamic", PAIRED_DYNAMIC_REQUIRED).at(beat_location));
         }
         let (value, _) = beat
             .rhythm
@@ -1336,6 +1374,7 @@ struct MasterBar {
     meter: [u8; 2],
     key: i8,
     minor: bool,
+    unchecked_minor_key: bool,
     repeat_start: bool,
     repeat_count: u8,
 }
@@ -1380,7 +1419,8 @@ fn read_master_bar(
         ));
     };
     let key = required(node, "Key")?;
-    let minor = match required(key, "Mode")?.text() {
+    let mode = required(key, "Mode")?;
+    let minor = match mode.text() {
         "Major" | "major" => false,
         "Minor" | "minor" => true,
         _ => {
@@ -1413,12 +1453,19 @@ fn read_master_bar(
         );
         let _ = optional(key, "TransposeAs")?;
     }
+    let unchecked_minor_key = minor
+        && (!plain_container(key, &["AccidentalCount", "Mode", "TransposeAs"])
+            || mode.has_marked_text()
+            || key
+                .child("AccidentalCount")
+                .is_some_and(Node::has_marked_text));
     let key = integer(key, "AccidentalCount")?;
     let (repeat_start, repeat_count) = repeat(node)?;
     Ok(MasterBar {
         meter: [numerator, denominator],
         key,
         minor,
+        unchecked_minor_key,
         repeat_start,
         repeat_count,
     })
@@ -1481,7 +1528,7 @@ fn tempos(
         losses.insert("GP master automation carries unsupported controls.");
     }
     let mut previous = None;
-    let mut paired_exclusion = false;
+    let mut paired_exclusion = None;
     for node in &automations.children {
         if node.name != "Automation" || required(node, "Type")?.text() != "Tempo" {
             losses.insert("Non-tempo GP master automation is outside the notation profile.");
@@ -1553,7 +1600,7 @@ fn tempos(
                 && linear.is_none_or(|field| matches!(field.text(), "true" | "false"))
                 && visibility.is_none_or(|field| matches!(field.text(), "true" | "false"))
             {
-                paired_exclusion = true;
+                paired_exclusion.get_or_insert(location);
             } else {
                 return Err(problem(
                     "gpTempo",
@@ -1584,8 +1631,12 @@ fn tempos(
             });
         }
     }
-    if paired_exclusion {
-        return Err(super::pair::ineligible());
+    if let Some(location) = paired_exclusion {
+        return Err(problem(
+            "gpTempo",
+            "Paired GP guitars need one opening tempo in quarter notes.",
+        )
+        .at(location));
     }
     Ok(result)
 }

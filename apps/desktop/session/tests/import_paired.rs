@@ -833,8 +833,8 @@ fn guarded_paired_key_signatures_keep_refusals() {
     let source = source();
     let flat = with_keys(&source, -7, 0);
     for (xml, code) in [
-        (with_keys(&source, -8, -8), "gpVoice"),
-        (with_keys(&source, 8, 8), "gpVoice"),
+        (with_keys(&source, -8, -8), "gpKey"),
+        (with_keys(&source, 8, 8), "gpKey"),
         (
             flat.replace("40 45 50 55 59 64", "38 45 50 55 59 64"),
             "gpVoice",
@@ -862,7 +862,7 @@ fn guarded_paired_key_signatures_keep_refusals() {
 }
 
 #[test]
-fn guarded_acoustic_layout_controls_keep_stock_refusals() {
+fn guarded_acoustic_layout_controls_name_their_refusal() {
     let source = source();
     let positive = grouping(&["2", "2", "2", "2"]);
     let changed = grouping(&["3", "3", "2", "0"]);
@@ -1009,7 +1009,21 @@ fn guarded_acoustic_layout_controls_keep_stock_refusals() {
         let (token, report) = upload(&mut host, &original, &archive(&xml), "1");
         assert_eq!(report["editable"], false, "{name}: {report}");
         assert_eq!(
-            report["diagnostics"][0]["code"], "gpVoice",
+            report["diagnostics"][0]["code"],
+            match name {
+                "implicit dynamics" | "different dynamics" => "gpDynamic",
+                "missing exact fill" => "gpEmptyBeat",
+                "strict slots"
+                | "reused voice parent"
+                | "empty second voice"
+                | "slot 3"
+                | "slot 2 absent later"
+                | "electric program"
+                | "noncanonical program"
+                | "ordinary tuned program 27"
+                | "minor mode" => "gpVoice",
+                _ => "gpPairBeaming",
+            },
             "{name}: {report}"
         );
         assert_eq!(
@@ -1096,10 +1110,7 @@ fn gp7_pairs_keep_the_existing_layout_and_steel_preset_policies() {
                     }
                 } else {
                     assert_eq!(report["fatal"], u8::from(paired), "{report}");
-                    assert!(
-                        reports(&report, if paired { "gpVoice" } else { "gpProfile" }),
-                        "{report}"
-                    );
+                    assert!(reports(&report, "gpProfile"), "{report}");
                     assert_eq!(
                         answer(&mut host, &accept(&token, 2))["error"]["reason"],
                         "importNotEditable"
@@ -1340,8 +1351,8 @@ fn written_rests_count_toward_the_lane_and_score_limits() {
         assert_eq!(lane["cells"][0]["kind"], "notes");
         assert_eq!(lane["cells"][1]["kind"], "rest");
     }
-    assert_stock_pair_refusal(&resting_source(5, &[[129, 128]]));
-    assert_stock_pair_refusal(&resting_source(5, &[[128, 129]]));
+    assert_pair_refusal(&resting_source(5, &[[129, 128]]), [1, 1, 0], PAIR_DENSE);
+    assert_pair_refusal(&resting_source(5, &[[128, 129]]), [2, 1, 0], PAIR_DENSE);
 
     // 32,769 events and 258 tones stay far below the budget for both together.
     let mut bars = vec![[128, 128]; 126];
@@ -1381,20 +1392,24 @@ fn later_beat(source: &str, beat: &str, rhythm: &str) -> String {
 }
 
 #[test]
-fn paired_out_of_profile_syntax_preserves_the_stock_first_refusal() {
+fn paired_out_of_profile_syntax_reports_the_source_occurrence() {
     let source = source();
     let late_clef = source.replace(
         "<Bar id=\"1\"><Clef>G2</Clef>",
         "<Bar id=\"1\"><Clef>F4</Clef>",
     );
-    for (name, xml) in [
+    for (name, xml, at, reason) in [
         (
             "sforzando",
             source.replacen("<Dynamic>MF</Dynamic>", "<Dynamic>SFZ</Dynamic>", 1),
+            [1, 1, 1],
+            PAIR_DYNAMIC_PROFILE,
         ),
         (
             "bass clef",
             source.replacen("<Clef>G2</Clef>", "<Clef>F4</Clef>", 1),
+            [0, 1, 0],
+            PAIR_CLEF,
         ),
         (
             "256th",
@@ -1403,6 +1418,8 @@ fn paired_out_of_profile_syntax_preserves_the_stock_first_refusal() {
                 "<NoteValue>256th</NoteValue>",
                 1,
             ),
+            [1, 1, 1],
+            PAIR_RHYTHM_PROFILE,
         ),
         (
             "later sforzando",
@@ -1411,8 +1428,10 @@ fn paired_out_of_profile_syntax_preserves_the_stock_first_refusal() {
                 "<Beat id=\"5\"><Rhythm ref=\"1\"/><Notes>2</Notes><Dynamic>SFZ</Dynamic></Beat>",
                 "",
             ),
+            [2, 2, 1],
+            PAIR_DYNAMIC_PROFILE,
         ),
-        ("later bass clef", late_clef),
+        ("later bass clef", late_clef, [0, 2, 0], PAIR_CLEF),
         (
             "later 256th",
             later_beat(
@@ -1420,16 +1439,12 @@ fn paired_out_of_profile_syntax_preserves_the_stock_first_refusal() {
                 "<Beat id=\"5\"><Rhythm ref=\"4\"/><Notes>2</Notes><Dynamic>MF</Dynamic></Beat>",
                 "<Rhythm id=\"4\"><NoteValue>256th</NoteValue></Rhythm>",
             ),
+            [2, 2, 1],
+            PAIR_RHYTHM_PROFILE,
         ),
     ] {
-        let mut host = Host::default();
-        let original = open(&mut host);
-        let (_, report) = upload(&mut host, &original, &archive(&xml), "1");
-        assert_eq!(report["fatal"], 1, "{name}");
-        let issue = &report["diagnostics"][0];
-        assert_eq!(issue["code"], "gpVoice", "{name}");
-        assert_eq!(issue["location"]["measure"], 1, "{name}");
-        assert_eq!(issue["location"]["voice"], 0, "{name}");
+        assert!(!xml.is_empty(), "{name}");
+        assert_pair_refusal(&xml, at, reason);
     }
 
     for (before, after, code) in [
@@ -1544,8 +1559,52 @@ fn place([voice, measure, element]: [u32; 3]) -> Json {
     json!({"part":1,"staff":1,"voice":voice,"measure":measure,"element":element})
 }
 
+const PAIR_DYNAMIC_PROFILE: (&str, &str) = (
+    "gpDynamic",
+    "A GP dynamic marking is outside the paired dynamic profile.",
+);
+const PAIR_CLEF: (&str, &str) = ("gpClef", "The GP guitar needs a treble clef.");
+const PAIR_RHYTHM_PROFILE: (&str, &str) = (
+    "gpRhythm",
+    "A GP note value is outside the paired rhythm profile.",
+);
+const PAIR_TEMPO: (&str, &str) = (
+    "gpTempo",
+    "Paired GP guitars need one opening tempo in quarter notes.",
+);
+const PAIR_TUPLETS: (&str, &str) = ("gpRhythm", "Paired GP guitars cannot use tuplets.");
+const PAIR_CHORD: (&str, &str) = (
+    "gpVoice",
+    "A single paired GP guitar needs one ordinary tone or a written rest per beat.",
+);
+const PAIR_LET_RING: (&str, &str) = ("gpLetRing", "Paired GP guitars cannot use let ring marks.");
+const PAIR_SHORT: (&str, &str) = (
+    "gpEmptyBeat",
+    "GP notes and rests must account for the entire written bar.",
+);
+const PAIR_LONG: (&str, &str) = (
+    "gpBarOverflow",
+    "GP notes and rests extend beyond the end of their bar.",
+);
+const PAIR_DENSE: (&str, &str) = (
+    "gpVoice",
+    "A paired GP voice may contain at most 128 written events in one bar.",
+);
+const PAIR_CONFLICT: (&str, &str) = (
+    "gpVoice",
+    "Paired GP tones need matching written pitches and independent strings and sounding keys.",
+);
+const PAIR_MISSING_SECOND: (&str, &str) = (
+    "gpVoice",
+    "The second voice of a paired GP guitar needs written notes or rests in every bar.",
+);
+const PAIR_EMPTY_VOICE: (&str, &str) = (
+    "gpVoice",
+    "A paired GP voice needs written notes or rests in every bar.",
+);
+
 /// Expects one fatal refusal of the pair at the given place.
-fn assert_refused(report: &Json, at: [u32; 3], (code, message): (&str, &str)) {
+fn assert_refused_at(report: &Json, location: Json, (code, message): (&str, &str)) {
     assert_eq!(report["editable"], false, "{report}");
     assert_eq!(report["fatal"], 1, "{report}");
     let [issue] = report["diagnostics"].as_array().unwrap().as_slice() else {
@@ -1553,17 +1612,25 @@ fn assert_refused(report: &Json, at: [u32; 3], (code, message): (&str, &str)) {
     };
     assert_eq!(issue["severity"], "fatal", "{report}");
     assert_eq!(issue["code"], code, "{report}");
-    assert_eq!(issue["location"], place(at));
+    assert_eq!(issue["location"], location, "{report}");
     assert_eq!(issue["message"], message);
+}
+
+fn assert_refused(report: &Json, at: [u32; 3], diagnostic: (&str, &str)) {
+    assert_refused_at(report, place(at), diagnostic);
 }
 
 /// Reviews a pair that has to be refused, and expects no other effect.
 fn assert_pair_refusal(xml: &str, at: [u32; 3], diagnostic: (&str, &str)) {
+    assert_pair_refusal_at(xml, place(at), diagnostic);
+}
+
+fn assert_pair_refusal_at(xml: &str, location: Json, diagnostic: (&str, &str)) {
     let library = Library::new();
     let mut host = library.host();
     let original = open(&mut host);
     let (token, report) = upload(&mut host, &original, &archive(xml), "1");
-    assert_refused(&report, at, diagnostic);
+    assert_refused_at(&report, location, diagnostic);
     assert_eq!(
         answer(&mut host, &accept(&token, 2))["error"]["reason"],
         "importNotEditable"
@@ -1572,19 +1639,16 @@ fn assert_pair_refusal(xml: &str, at: [u32; 3], diagnostic: (&str, &str)) {
     library.expect_empty();
 }
 
-fn assert_stock_pair_refusal(xml: &str) {
-    assert_pair_refusal(
+fn assert_paired_tempo_refusal(xml: &str, measure: u16) {
+    assert_pair_refusal_at(
         xml,
-        [0, 1, 0],
-        (
-            "gpVoice",
-            "A GP staff bar has an additional voice. Editing requires one voice per staff bar.",
-        ),
+        json!({"part":0,"staff":0,"voice":0,"measure":measure,"element":0}),
+        PAIR_TEMPO,
     );
 }
 
 #[test]
-fn recognized_long_and_short_values_keep_the_stock_extra_voice_refusal() {
+fn recognized_long_and_short_values_report_the_paired_rhythm_limit() {
     let source = source();
     for value in ["Long", "DoubleWhole", "256th"] {
         let early = source.replacen(
@@ -1592,13 +1656,13 @@ fn recognized_long_and_short_values_keep_the_stock_extra_voice_refusal() {
             &format!("<NoteValue>{value}</NoteValue>"),
             1,
         );
-        assert_stock_pair_refusal(&early);
+        assert_pair_refusal(&early, [1, 1, 1], PAIR_RHYTHM_PROFILE);
         let late = later_beat(
             &source,
             "<Beat id=\"5\"><Rhythm ref=\"4\"/><Notes>2</Notes><Dynamic>MF</Dynamic></Beat>",
             &format!("<Rhythm id=\"4\"><NoteValue>{value}</NoteValue></Rhythm>"),
         );
-        assert_stock_pair_refusal(&late);
+        assert_pair_refusal(&late, [2, 2, 1], PAIR_RHYTHM_PROFILE);
 
         let mut host = Host::default();
         let original = open(&mut host);
@@ -1615,7 +1679,7 @@ fn recognized_long_and_short_values_keep_the_stock_extra_voice_refusal() {
 }
 
 #[test]
-fn alternative_tempo_units_keep_the_stock_refusal_only_for_well_formed_pairs() {
+fn alternative_tempo_units_report_the_paired_tempo_rule_after_integrity_checks() {
     let source = source();
     for value in ["120 1", "120 3", "120 4", "120 5", "9999 3"] {
         let changed = source.replacen(
@@ -1623,7 +1687,7 @@ fn alternative_tempo_units_keep_the_stock_refusal_only_for_well_formed_pairs() {
             &format!("<Value>{value}</Value>"),
             1,
         );
-        assert_stock_pair_refusal(&changed);
+        assert_paired_tempo_refusal(&changed, 1);
         let mut host = Host::default();
         let original = open(&mut host);
         let (_, one_voice) = upload(&mut host, &original, &archive(&single_lane(&changed)), "1");
@@ -1633,7 +1697,7 @@ fn alternative_tempo_units_keep_the_stock_refusal_only_for_well_formed_pairs() {
         "</Automation></Automations>",
         "</Automation><Automation><Type>Tempo</Type><Bar>1</Bar><Position>0</Position><Value>120 3</Value></Automation></Automations>",
     );
-    assert_stock_pair_refusal(&later_tempo);
+    assert_paired_tempo_refusal(&later_tempo, 2);
     let mut host = Host::default();
     let original = open(&mut host);
     let (_, quarter_note) = upload(&mut host, &original, EXERCISE, "1");
@@ -1755,12 +1819,12 @@ fn an_alternative_tempo_unit_cannot_hide_a_tempo_integrity_error() {
         }
     }
 
-    for points in [
-        &[(0, "0", "120 3")][..],
-        &[(0, "0", "120 3"), (1, "0", "120 2")][..],
-        &[(0, "0", "120 2"), (1, "0", "120 3")][..],
+    for (points, measure) in [
+        (&[(0, "0", "120 3")][..], 1),
+        (&[(0, "0", "120 3"), (1, "0", "120 2")][..], 1),
+        (&[(0, "0", "120 2"), (1, "0", "120 3")][..], 2),
     ] {
-        assert_stock_pair_refusal(&with_tempos(&source, points));
+        assert_paired_tempo_refusal(&with_tempos(&source, points), measure);
     }
 }
 
@@ -1820,103 +1884,170 @@ fn with_triplet_rests(xml: &str) -> String {
 }
 
 #[test]
-fn silence_outside_the_paired_profile_keeps_the_stock_refusal() {
+fn silence_outside_the_paired_profile_reports_the_affected_voice_or_beat() {
     let rest = gpif(WITH_REST);
     assert!(rest.contains(SHARED_REST));
     import(&mut Host::default(), &archive(&rest));
     let [melody, bass] = ["0 1 0 1 0 1 0 1", "2 3 4 4 4"];
-    for voices in [
-        // A gap beside a full voice is not a rest.
-        [melody, "2 3 4 4", melody, bass],
-        // Rests cannot leave a bar short or make it too long.
-        [melody, "6 6 6", melody, bass],
-        [melody, "6 6 6 6 6", melody, bass],
-        [melody, bass, "0 5 0 1 0 1 0", bass],
-        [melody, "", melody, "6 3 4 4 4"],
-        [melody, bass, "6 6 6 6", ""],
+    for (voices, at, cause) in [
+        ([melody, "2 3 4 4", melody, bass], [2, 1, 0], PAIR_SHORT),
+        ([melody, "6 6 6", melody, bass], [2, 1, 0], PAIR_SHORT),
+        ([melody, "6 6 6 6 6", melody, bass], [2, 1, 5], PAIR_LONG),
+        ([melody, bass, "0 5 0 1 0 1 0", bass], [1, 2, 0], PAIR_SHORT),
+        (
+            [melody, "", melody, "6 3 4 4 4"],
+            [2, 1, 0],
+            PAIR_EMPTY_VOICE,
+        ),
+        ([melody, bass, "6 6 6 6", ""], [2, 2, 0], PAIR_EMPTY_VOICE),
     ] {
         eprintln!("{voices:?}");
-        assert_stock_pair_refusal(&with_beats(voices));
+        assert_pair_refusal(&with_beats(voices), at, cause);
     }
 
-    for beat in [
-        // Every rest carries the one dynamic of the guitar.
-        "<Beat id=\"2\"><Rhythm ref=\"1\"/></Beat>",
-        "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>P</Dynamic></Beat>",
-        // Nothing else can be attached to it.
-        "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>MF</Dynamic><Chord>0</Chord></Beat>",
-        "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>MF</Dynamic><Slashed/></Beat>",
-        "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>MF</Dynamic><GraceNotes>BeforeBeat</GraceNotes></Beat>",
-        "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>MF</Dynamic><Properties><Property name=\"VibratoWTremBar\"><Strength>Wide</Strength></Property></Properties></Beat>",
-    ] {
-        eprintln!("{beat}");
-        assert_stock_pair_refusal(&rest.replace(SHARED_REST, beat));
-    }
-
-    for (name, xml) in [
+    let missing_dynamic = (
+        "gpDynamic",
+        "Paired GP guitars need a written dynamic on every note and rest.",
+    );
+    for (content, cause) in [
+        ("", missing_dynamic),
         (
-            "triplet rests",
-            with_triplet_rests(&with_beats([melody, "6 6 6 4 4", melody, bass])),
+            "<Dynamic>P</Dynamic>",
+            (
+                "gpDynamic",
+                "A GP rest changes the dynamic. Editing requires uniform dynamics within each part.",
+            ),
         ),
         (
-            "triplet rests in a silent bar",
+            "<Dynamic>MF</Dynamic><Chord>0</Chord>",
+            (
+                "gpChordDisplay",
+                "A single paired GP guitar cannot use chord labels or diagrams.",
+            ),
+        ),
+        (
+            "<Dynamic>MF</Dynamic><Slashed/>",
+            (
+                "gpSlash",
+                "A single paired GP guitar cannot use slash notation.",
+            ),
+        ),
+        (
+            "<Dynamic>MF</Dynamic><GraceNotes>BeforeBeat</GraceNotes>",
+            (
+                "gpProfile",
+                "GP beat techniques, effects or formatting beyond written dynamics are outside the editable profile.",
+            ),
+        ),
+        (
+            "<Dynamic>MF</Dynamic><Properties><Property name=\"VibratoWTremBar\"><Strength>Wide</Strength></Property></Properties>",
+            (
+                "gpVibrato",
+                "Written vibrato is outside the editable profile for this file.",
+            ),
+        ),
+    ] {
+        let beat = format!(r#"<Beat id="2"><Rhythm ref="1"/>{content}</Beat>"#);
+        assert_pair_refusal(&rest.replace(SHARED_REST, &beat), [2, 1, 1], cause);
+    }
+
+    for (xml, at, cause) in [
+        (
+            with_triplet_rests(&with_beats([melody, "6 6 6 4 4", melody, bass])),
+            [2, 1, 1],
+            PAIR_TUPLETS,
+        ),
+        (
             with_triplet_rests(&with_beats([
                 melody,
                 bass,
                 "5 5 5 5 5 5 5 5",
                 "6 6 6 5 5 5 5",
             ])),
+            [2, 2, 1],
+            PAIR_TUPLETS,
         ),
         (
-            "unsupported meter in a silent bar",
-            with_meters(
-                &with_beats([melody, bass, "6 6 6 6", "6 6 6 6"]),
-                ["4/4", "4/3"],
-            ),
-        ),
-        (
-            "empty note list without a dynamic",
             with_empty_lists([melody, bass, melody, "8 4 4 4"])
                 .replace("<Notes/><Dynamic>MF</Dynamic>", "<Notes/>"),
+            [2, 2, 1],
+            missing_dynamic,
         ),
         (
-            "chord after a rest",
             with_third_note(&rest, 3, 7, "D").replace(
                 "<Beat id=\"3\"><Rhythm ref=\"2\"/><Notes>2</Notes>",
                 "<Beat id=\"3\"><Rhythm ref=\"2\"/><Notes>2 3</Notes>",
             ),
+            [2, 1, 2],
+            PAIR_CHORD,
         ),
         (
-            "empty lane",
             rest.replace(
                 "<Voice id=\"3\"><Beats>2 3 4 4 4</Beats>",
                 "<Voice id=\"3\"><Beats/>",
             ),
+            [2, 2, 0],
+            PAIR_EMPTY_VOICE,
         ),
         (
-            "dropped sixth string",
             rest.replace("40 45 50 55 59 64", "38 45 50 55 59 64"),
+            [0, 0, 0],
+            (
+                "gpVoice",
+                "Paired GP guitars need standard six-string tuning and no capo.",
+            ),
         ),
         (
-            "electric program",
             rest.replace("<Program>24</Program>", "<Program>29</Program>"),
+            [0, 0, 0],
+            (
+                "gpVoice",
+                "Paired GP guitars need an explicitly declared acoustic program 24 or 25.",
+            ),
         ),
         (
-            "minor mode",
-            rest.replace("<Mode>Major</Mode>", "<Mode>Minor</Mode>"),
-        ),
-        (
-            "pickup",
             rest.replace(
                 "</Automations></MasterTrack>",
                 "</Automations><Anacrusis/></MasterTrack>",
             ),
+            [0, 1, 0],
+            (
+                "gpVoice",
+                "Paired GP guitars need full written bars throughout.",
+            ),
         ),
     ] {
-        eprintln!("{name}");
-        assert_ne!(xml, rest, "{name}");
-        assert_stock_pair_refusal(&xml);
+        assert_ne!(xml, rest);
+        assert_pair_refusal(&xml, at, cause);
     }
+
+    assert_pair_refusal_at(
+        &rest.replace("<Mode>Major</Mode>", "<Mode>Minor</Mode>"),
+        json!({"part":0,"staff":0,"voice":0,"measure":1,"element":0}),
+        (
+            "gpVoice",
+            "Paired GP guitars need a regular major-key timeline without repeats.",
+        ),
+    );
+
+    let bad_meter = with_meters(
+        &with_beats([melody, bass, "6 6 6 6", "6 6 6 6"]),
+        ["4/4", "4/3"],
+    );
+    let mut host = Host::default();
+    let original = open(&mut host);
+    let (token, report) = upload(&mut host, &original, &archive(&bad_meter), "1");
+    assert_eq!(report["diagnostics"][0]["code"], "gpMeter", "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["location"],
+        place([1, 2, 0]),
+        "{report}"
+    );
+    assert_eq!(
+        answer(&mut host, &accept(&token, 2))["error"]["reason"],
+        "importNotEditable"
+    );
+    assert_eq!(read(&mut host, &original, 1), original);
 }
 
 #[test]
@@ -2141,9 +2272,13 @@ fn a_rest_releases_its_place_but_not_the_tone_after_it() {
     assert!(holds.contains(&(67, 18_000, 24_000, 80)));
     assert!(holds.contains(&(67, 24_000, 36_000, 80)));
     // A quarter note later both voices would hold that key.
-    assert_stock_pair_refusal(&quarter(&same_key));
+    assert_pair_refusal(&quarter(&same_key), [2, 1, 3], PAIR_CONFLICT);
     // String 1 already sounds in voice 1.
-    assert_stock_pair_refusal(&sixteenth(&with_third_note(&rest, 5, 5, "A")));
+    assert_pair_refusal(
+        &sixteenth(&with_third_note(&rest, 5, 5, "A")),
+        [2, 1, 2],
+        PAIR_CONFLICT,
+    );
 
     // The voices take turns on string 1, and every rest frees it at once.
     let turns = with_beats(["0 5 0 1 0 1 0 1", "2 3 6 4 4", "0 1 0 1 0 1 0 1", "6 4 4 4"]);
@@ -2162,7 +2297,7 @@ fn gp7_pair_refuses_written_marks_and_ties() {
     let gp7 = with_gp7_declarations(&source());
     let marked = gp7.replacen("</Properties></Note>", "</Properties><LetRing/></Note>", 1);
     assert_ne!(marked, gp7);
-    assert_stock_pair_refusal(&marked);
+    assert_pair_refusal(&marked, [1, 1, 1], PAIR_LET_RING);
 
     // The opening two beats of voice 2 use the same D with reciprocal ties.
     // Later quarter notes still use the ordinary untied D definition.
@@ -2183,7 +2318,11 @@ fn gp7_pair_refuses_written_marks_and_ties() {
             r#"<Beat id="3"><Rhythm ref="2"/><Notes>2</Notes>"#,
             r#"<Beat id="3"><Rhythm ref="2"/><Notes>4</Notes>"#,
         );
-    assert_stock_pair_refusal(&tied);
+    assert_pair_refusal(
+        &tied,
+        [2, 1, 1],
+        ("gpTie", "Paired GP guitars cannot use written ties."),
+    );
 }
 
 #[test]
@@ -2309,7 +2448,7 @@ fn a_rest_leaves_earlier_source_errors_in_place() {
     let listed = with_empty_lists([melody, "6 4 4 8", melody, bass]);
     assert_pair_refusal(&bogus(&listed), [2, 1, 4], EMPTY_LIST);
     let triplets = with_triplet_rests(&with_beats([melody, "6 6 6 4 4", melody, bass]));
-    assert_stock_pair_refusal(&bogus(&triplets));
+    assert_pair_refusal(&bogus(&triplets), [2, 1, 1], PAIR_TUPLETS);
 }
 
 #[test]
@@ -2321,7 +2460,11 @@ fn a_second_voice_is_written_in_every_bar_or_in_none() {
         "2 3 4 4 4",
     ]);
     import(&mut Host::default(), &archive(&rest));
-    assert_stock_pair_refusal(&rest.replace("2 3 -1 -1", "2 -1 -1 -1"));
+    assert_pair_refusal(
+        &rest.replace("2 3 -1 -1", "2 -1 -1 -1"),
+        [2, 2, 0],
+        PAIR_MISSING_SECOND,
+    );
     let mut host = Host::default();
     let original = open(&mut host);
     let first_bar_alone = rest.replace("0 1 -1 -1", "0 -1 -1 -1");
@@ -2349,4 +2492,106 @@ fn a_second_voice_is_written_in_every_bar_or_in_none() {
     let lanes = bar(&accepted, 0)["voices"].as_array().unwrap();
     assert_eq!(lanes.len(), 1);
     assert_eq!(lanes[0]["cells"][1]["kind"], "rest");
+}
+#[test]
+fn reports_the_actual_later_paired_beat() {
+    let source = source();
+    let later = |xml: &str, notes: &str, dynamic: &str| {
+        let xml = xml.replace(
+            r#"<Voice id="3"><Beats>2 3 4 4 4</Beats>"#,
+            r#"<Voice id="3"><Beats>2 3 4 4 5</Beats>"#,
+        );
+        assert!(xml.contains(r#"<Voice id="3"><Beats>2 3 4 4 5</Beats>"#));
+        xml
+        .replace(
+            "</Beat></Beats>",
+            &format!(
+                r#"</Beat><Beat id="5"><Rhythm ref="3"/><Notes>{notes}</Notes><Dynamic>{dynamic}</Dynamic></Beat></Beats>"#
+            ),
+        )
+    };
+    let control = later(&source, "2", "MF");
+    let mut host = Host::default();
+    let imported = import(&mut host, &archive(&control));
+    assert_eq!(assert_music(&imported, TWO_VOICES), (26, 26));
+
+    let chord = later(&with_third_note(&source, 3, 0, "G"), "2 3", "MF");
+    let louder = later(&source, "2", "F");
+    let extra_slot = source.replace("2 3 -1 -1", "2 3 1 -1");
+    assert_pair_refusal(
+        &extra_slot,
+        [3, 2, 0],
+        (
+            "gpVoice",
+            "Paired GP guitars use voice slots 1 and 2. The staff bar has an additional voice.",
+        ),
+    );
+    let marked = with_third_note(&source, 4, 3, "D")
+        .replace(r#"<Note id="3">"#, r#"<Note id="3"><LetRing/>"#);
+    let let_ring = later(&marked, "3", "MF");
+    for (xml, diagnostic) in [
+        (chord, PAIR_CHORD),
+        (
+            louder,
+            (
+                "gpDynamic",
+                "A GP beat changes the dynamic. Editing requires uniform dynamics within each part.",
+            ),
+        ),
+        (let_ring, PAIR_LET_RING),
+    ] {
+        assert_pair_refusal(&xml, [2, 2, 5], diagnostic);
+    }
+}
+
+fn sounding_late_pair(fret: u8) -> String {
+    let source = source();
+    let note = with_third_note(&source, 4, fret, "D");
+    let pair = later_beat(
+        &note,
+        r#"<Beat id="5"><Rhythm ref="1"/><Notes>3</Notes><Dynamic>MF</Dynamic></Beat>"#,
+        "",
+    );
+    assert_ne!(pair, source);
+    pair
+}
+
+#[test]
+fn sounding_late_pair_positive_twin_keeps_both_voices() {
+    let mut host = Host::default();
+    let imported = import(&mut host, &archive(&sounding_late_pair(3)));
+    assert_eq!(assert_music(&imported, TWO_VOICES), (26, 26));
+}
+
+#[test]
+fn sounding_late_pair_names_the_bad_meter() {
+    assert_pair_refusal(
+        &with_meters(&sounding_late_pair(3), ["4/4", "4/3"]),
+        [0, 2, 0],
+        ("gpMeter", "invalid time signature 4/3"),
+    );
+}
+
+#[test]
+fn sounding_late_pair_names_the_bad_key() {
+    assert_pair_refusal(
+        &with_keys(&sounding_late_pair(3), 0, 8),
+        [0, 2, 0],
+        (
+            "gpKey",
+            "a key signature holds at most seven sharps or flats, got 8 fifths",
+        ),
+    );
+}
+
+#[test]
+fn sounding_late_pair_names_the_unavailable_fret() {
+    assert_pair_refusal(
+        &sounding_late_pair(25),
+        [2, 2, 1],
+        (
+            "gpStop",
+            "A paired GP note exceeds the checked 24-fret neck.",
+        ),
+    );
 }

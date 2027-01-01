@@ -287,6 +287,23 @@ mod tests {
     const GUITAR: &[u8] = include_bytes!("../../../../tests/fixtures/import/guitar.musicxml");
     const GUITAR_NAME: &str = "guitar.musicxml";
 
+    pub(super) fn fixture_gp_response(source: &SourceUpload) -> Vec<u8> {
+        // Only callers' synthetic score fixtures are decoded in-process.
+        let candidate = crate::import::gp::parse_gp(&source.name, &source.bytes);
+        serde_json::to_vec(&candidate).unwrap()
+    }
+
+    pub(super) fn real_gp_response(source: &SourceUpload) -> Vec<u8> {
+        let path = worker_path();
+        linux::parse(&path, source, &AtomicBool::new(false), Duration::from_secs(12))
+            .unwrap_or_else(|error| {
+                panic!(
+                    "Worker fixture {} via {} failed with {}: {}. Build the session binaries for the tested profile first.",
+                    source.name, path.display(), error.reason, error.message
+                )
+            })
+    }
+
     fn invalid_measure_candidate(kind: &str) -> Vec<u8> {
         let candidate = crate::import::parse_xml_or_mxl(GUITAR_NAME, GUITAR);
         let mut envelope = serde_json::to_value(candidate).unwrap();

@@ -10,7 +10,7 @@ This path requires an explicitly identified GP7 score with one standard-tuned, s
 
 Every sounding beat needs an explicit supported level when the written levels change. Written rests may have marks or be unmarked. Supported levels run from `ppp` through `fff`. The importer checks pitches, stops and each applicable tone articulation under the ordinary guitar rules. It also checks the precise position, level and ownership of each explicit mark against the pinned reader and the reconstructed score. Reader playback and display ticks may round short notes. The score uses exact written fractions, including double-dotted 128ths in ordinary time and as 3:2 triplets. Other preserved ratios stay review-only under the existing rhythm limitation.
 
-Marks retain their staff scope. The editor uses its own notation for dynamics and uses the written list for a mark on a silent rest. The printed source metronome style and tempo label are omitted under the ordinary opening-tempo policy. Unsupported musical or display features still appear in the import report. A minor key signature can be preserved for review with the existing mode diagnostic.
+Marks retain their staff scope. The editor uses its own notation for dynamics and uses the written list for a mark on a silent rest. The printed source metronome style and tempo label are omitted under the ordinary opening-tempo policy. Unsupported musical or display features still appear in the import report. Changing dynamics require a major-key source in this profile. A minor key signature and its written levels can be preserved for review.
 
 ## Focused checks
 

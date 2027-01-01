@@ -12,6 +12,13 @@ use super::{DEPTH_LIMIT, ELEMENT_LIMIT, EXPANSION_LIMIT, Issue};
 mod score;
 pub(super) use score::score;
 
+#[derive(Clone, Copy)]
+pub(super) enum MinorModePolicy {
+    RequireReview,
+    DiscloseEach,
+    DiscloseFirst,
+}
+
 const FIELD_LIMIT: usize = 4096;
 const XML_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 const NORMALIZED_ATTRIBUTE: u8 = 1;

@@ -207,6 +207,28 @@ fn output(path: &Path, review: &Json, prefix: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn ghost_export_of_an_authored_note_keeps_separate_checked_approvals() {
+    let sandbox = Sandbox::new();
+    let host = &mut sandbox.host();
+    let opening = ok(
+        host,
+        &json!({"call":"open","score":"guitar","page":window(),"documentOperation":operation(1)}),
+    );
+    let plain = submit(
+        host,
+        &opening,
+        99,
+        json!({"do":"edit","edits":[{
+            "do":"insertFret",
+            "at":{"staff":opening["staff"],"voice":1,"measure":opening["score"]["measures"][0]["measure"],"onset":"0"},
+            "value":{"base":"quarter","dots":0},"stop":{"string":1,"fret":0}
+        }]}),
+    );
+    assert_ghost_exports(&sandbox, host, plain);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn ghost_export_of_an_imported_note_keeps_separate_checked_approvals() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use std::{
@@ -249,6 +271,10 @@ fn ghost_export_of_an_imported_note_keeps_separate_checked_approvals() {
         &json!({"call":"importAccept","token":token,"operation":operation(1)}),
     )["page"]
         .clone();
+    assert_ghost_exports(&sandbox, host, plain);
+}
+
+fn assert_ghost_exports(sandbox: &Sandbox, host: &mut Host, plain: Json) {
     let original =
         &plain["score"]["parts"][0]["staves"][0]["bars"][0]["voices"][0]["cells"][0]["notes"][0];
     assert_eq!(original["midi"], 64);

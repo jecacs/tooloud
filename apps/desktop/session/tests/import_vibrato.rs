@@ -746,7 +746,7 @@ fn existing_guitar_setups_and_score_structures_keep_their_unmarked_decisions() {
             (1, 1, 1),
         ),
         ("second-part", duo, None, "gpVibrato", (1, 1, 1)),
-        ("second-voice", paired, None, "gpVoice", (1, 0, 0)),
+        ("second-voice", paired, None, "gpVibrato", (1, 1, 1)),
     ] {
         assert_ne!(xml, single, "{stem}");
         if let Some((clean_code, ref clean_at)) = clean_refusal {

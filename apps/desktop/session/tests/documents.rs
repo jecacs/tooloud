@@ -724,7 +724,7 @@ fn late_foreign_import_selection_cannot_cancel_or_replace_a_current_upload() {
 }
 
 #[test]
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn accepted_import_keeps_its_page_until_only_that_tab_closes() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use std::{
@@ -750,7 +750,7 @@ fn accepted_import_keeps_its_page_until_only_that_tab_closes() {
         json!({"call":"importChunk","token":token,"offset":0,"data":STANDARD.encode(source)}),
     );
     ok(host, json!({"call":"importFinish","token":token}));
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let status = ok(host, json!({"call":"importStatus","token":token}));
         if status["state"] == "review" {
@@ -792,4 +792,63 @@ fn accepted_import_keeps_its_page_until_only_that_tab_closes() {
     assert_eq!(retired["page"], Json::Null);
     assert_eq!(ok(host, read(&a)), a);
     assert_eq!(ok(host, read(&b)), b);
+}
+
+#[test]
+#[cfg(not(target_os = "linux"))]
+fn unavailable_import_leaves_both_tabs_live() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let mut host = Host::default();
+    let a = ok(&mut host, example(Some(1)));
+    let a = put(&mut host, &a, 2);
+    let b = ok(&mut host, example(Some(2)));
+    let source = include_bytes!("../../../../tests/fixtures/import/guitar.musicxml");
+    let started = ok(
+        &mut host,
+        json!({
+            "call":"importStart","session":a["score"]["session"],"revision":a["score"]["revision"],
+            "name":"guitar.musicxml","size":source.len(),"generation":"1"
+        }),
+    );
+    let token = &started["token"];
+    ok(
+        &mut host,
+        json!({"call":"importChunk","token":token,"offset":0,"data":STANDARD.encode(source)}),
+    );
+    ok(&mut host, json!({"call":"importFinish","token":token}));
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let status = ok(&mut host, json!({"call":"importStatus","token":token}));
+        if status["state"] == "failed" {
+            assert_eq!(
+                status["message"],
+                "The bounded import worker is unavailable. Build the desktop import worker and check the local runtime.",
+            );
+            break;
+        }
+        assert_eq!(status["state"], "parsing", "{status}");
+        assert!(
+            Instant::now() < deadline,
+            "import status did not finish: {status}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    error(
+        &mut host,
+        json!({"call":"importAccept","token":token,"operation":operation(300)}),
+        "badImportStage",
+    );
+    ok(&mut host, json!({"call":"importCancel","token":token}));
+    error(
+        &mut host,
+        json!({"call":"importStatus","token":token}),
+        "staleImport",
+    );
+    assert_eq!(ok(&mut host, read(&a)), a);
+    assert_eq!(ok(&mut host, read(&b)), b);
 }

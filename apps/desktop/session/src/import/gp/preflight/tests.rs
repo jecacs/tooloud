@@ -546,26 +546,44 @@ fn chord_diagram_ids_are_local_to_each_guitar() {
         "</Properties></Staff>",
         &format!("{}</Properties></Staff>", diagram(4, "Open position")),
     );
-    let tracks = inspect(&xml, SourceFormat::Gp7).unwrap();
-    assert!(tracks[0].review.losses.is_empty());
-    assert!(tracks[1].review.losses.is_empty());
-    for (index, track) in tracks.iter().enumerate() {
-        let warnings: Vec<_> = track
-            .review
-            .warnings
-            .iter()
-            .filter(|notice| notice.code == "gpChordDisplay")
-            .collect();
-        assert_eq!(warnings.len(), 1);
-        assert_eq!(warnings[0].location.unwrap().part, index as u16 + 1);
+    for (version, format) in [("7", SourceFormat::Gp7), ("8", SourceFormat::Gp8)] {
+        let xml = xml.replace(
+            "<GPVersion>7</GPVersion>",
+            &format!("<GPVersion>{version}</GPVersion>"),
+        );
+        let tracks = inspect(&xml, format).unwrap();
+        for (index, track) in tracks.iter().enumerate() {
+            assert!(track.review.losses.is_empty());
+            let warnings: Vec<_> = track
+                .review
+                .warnings
+                .iter()
+                .filter(|notice| notice.code == "gpChordDisplay")
+                .collect();
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(
+                warnings[0].message,
+                "The editor keeps the sounded notes and omits 2 chord labels and their diagram artwork."
+            );
+            assert_eq!(
+                warnings[0].location,
+                Some(Location {
+                    part: index as u16 + 1,
+                    staff: 1,
+                    voice: 1,
+                    measure: 1,
+                    element: 1,
+                })
+            );
+        }
+        // The second guitar is the first track declaration in the GPIF.
+        let missing = xml.replacen(
+            &diagram(4, "Open position"),
+            &diagram(5, "Other position"),
+            1,
+        );
+        refuses(&missing, format, "gpChordReference", Some(2));
     }
-    // The second guitar is the first track declaration in the GPIF.
-    let xml = xml.replacen(
-        &diagram(4, "Open position"),
-        &diagram(5, "Other position"),
-        1,
-    );
-    refuses(&xml, SourceFormat::Gp7, "gpChordReference", Some(2));
 }
 
 thread_local! {

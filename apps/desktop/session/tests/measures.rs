@@ -8,10 +8,11 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
     thread,
-    time::{Duration, Instant},
 };
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use librecompose_desktop_session::import::parse_xml_or_mxl;
+use librecompose_project_core::{OperationId, Project};
+use librecompose_project_io::{SaveStart, Writer};
 use serde_json::{Value as Json, json};
 
 const XML: &[u8] = include_bytes!("../../../../tests/fixtures/import/guitar.musicxml");
@@ -69,12 +70,7 @@ impl Wire {
     }
 
     fn call(&mut self, call: Json) -> Json {
-        let prefix = if call["call"].as_str().unwrap().starts_with("import") {
-            "import "
-        } else {
-            ""
-        };
-        self.call_line(&format!("{prefix}{call}"))
+        self.call_line(&call.to_string())
     }
 
     fn call_line(&mut self, call: &str) -> Json {
@@ -109,30 +105,11 @@ impl Wire {
         })))
     }
 
-    fn import(&mut self, name: &str, bytes: &[u8]) -> Json {
-        let page = self.open("guitar");
-        let started = ok(self.call(json!({
-            "call":"importStart", "session":page["score"]["session"], "revision":page["score"]["revision"],
-            "name":name, "size":bytes.len(), "generation":"1"
-        })));
-        let token = &started["token"];
-        for (index, chunk) in bytes.chunks(64 * 1024).enumerate() {
-            ok(self.call(json!({"call":"importChunk", "token":token,"offset":index * 64 * 1024,"data":STANDARD.encode(chunk)})));
-        }
-        ok(self.call(json!({"call":"importFinish", "token":token})));
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let status = ok(self.call(json!({"call":"importStatus", "token":token})));
-            if status["state"] == "review" {
-                assert_eq!(status["report"]["editable"], true, "{status}");
-                break;
-            }
-            assert_eq!(status["state"], "parsing", "{status}");
-            assert!(Instant::now() < deadline, "import timed out");
-            thread::sleep(Duration::from_millis(10));
-        }
-        ok(self.call(json!({"call":"importAccept", "token":token,"operation":op(99)})))["page"]
-            .clone()
+    fn open_managed(&mut self) -> Json {
+        let scratch = self.open("guitar");
+        let opened = ok(self.project(&scratch, json!({"action":"open","id":"1"})));
+        assert_eq!(opened["kind"], "opened");
+        opened["page"].clone()
     }
 }
 
@@ -144,6 +121,23 @@ impl Drop for Wire {
             assert!(status.success());
         }
     }
+}
+
+fn seed(library: &Library, project: Project) {
+    let slot = library.0.join("1");
+    DirBuilder::new().mode(0o700).create(&slot).unwrap();
+    let mut writer = Writer::create(slot, project, &[]).unwrap();
+    let save = writer.save_request(OperationId::new(99).unwrap()).unwrap();
+    let SaveStart::Captured(ticket) = writer.begin_save(&save).unwrap() else {
+        panic!("initial score save");
+    };
+    writer.finish_save_and_close(&ticket).unwrap();
+}
+
+fn fixture(library: &Library, bytes: &[u8]) {
+    let prepared = parse_xml_or_mxl("bars.musicxml", bytes).prepare();
+    assert!(prepared.report.editable, "{:?}", prepared.report);
+    seed(library, prepared.project.unwrap());
 }
 
 fn ok(answer: Json) -> Json {
@@ -284,8 +278,9 @@ fn assert_guitar(page: &Json, number: usize, fret: u8) {
 #[test]
 fn xml_copy_is_immutable_and_managed_paste_round_trips() {
     let library = Library::new();
+    fixture(&library, XML);
     let mut wire = Wire::start(Some(&library.0), FIRST);
-    let page = wire.import("guitar.musicxml", XML);
+    let page = wire.open_managed();
     assert_guitar(&page, 1, 0);
     let original_ids = ids(&page, 1);
     let mut copy = bars(&page, 1, "copy", 1, 1);
@@ -437,8 +432,10 @@ fn blank_neighbor_cut_paste_and_failed_capture_leave_one_history() {
 
 #[test]
 fn grows_requested_window_and_clamps_again_after_delete_or_history() {
-    let mut wire = Wire::start(None, FIRST);
-    let mut page = wire.import("guitar.musicxml", XML);
+    let library = Library::new();
+    fixture(&library, XML);
+    let mut wire = Wire::start(Some(&library.0), FIRST);
+    let mut page = wire.open_managed();
     assert_eq!(page["score"]["measures"].as_array().unwrap().len(), 1);
     let last = refused(wire.call(bars(&page, 1, "delete", 1, 1)), "lastBar");
     assert_eq!(last["score"], page["score"]);
@@ -774,9 +771,7 @@ fn bounded_refusals_do_not_replace_clipboard_or_admit_unissued_authority() {
 
 #[test]
 fn deletion_keeps_voice_and_staff_dynamics_and_explicit_successor_marks() {
-    use librecompose_desktop_session::import::parse_xml_or_mxl;
-    use librecompose_project_core::{Dynamic, LocalOffset, OperationId};
-    use librecompose_project_io::{SaveStart, Writer};
+    use librecompose_project_core::{Dynamic, LocalOffset};
 
     let library = Library::new();
     let mut wire = Wire::start(Some(&library.0), FIRST);
@@ -800,17 +795,9 @@ fn deletion_keeps_voice_and_staff_dynamics_and_explicit_successor_marks() {
     // opening them in the desktop, so seed the trusted test library directly.
     let prepared = parse_xml_or_mxl("dynamics.musicxml", with_marks.as_bytes()).prepare();
     assert!(!prepared.report.editable);
+    seed(&library, prepared.project.unwrap());
     let slot = library.0.join("1");
-    DirBuilder::new().mode(0o700).create(&slot).unwrap();
-    let mut writer = Writer::create(&slot, prepared.project.unwrap(), &[]).unwrap();
-    let save = writer.save_request(OperationId::new(1).unwrap()).unwrap();
-    let SaveStart::Captured(ticket) = writer.begin_save(&save).unwrap() else {
-        panic!("initial score save");
-    };
-    writer.finish_save_and_close(&ticket).unwrap();
-    drop(writer);
-    let scratch = wire.open("guitar");
-    let page = ok(wire.project(&scratch, json!({"action":"open","id":"1"})))["page"].clone();
+    let page = wire.open_managed();
     let before = wire.preview(&page);
     assert_eq!(before["holds"][1]["velocity"], 112);
     assert_eq!(before["holds"][2]["velocity"], 80);
@@ -845,8 +832,19 @@ fn matching_meter_is_required_for_replacement_but_copies_can_insert_their_meter(
         <note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>
         <note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note></measure>";
     let source = original.replace("</part>", &format!("{second}</part>"));
-    let mut wire = Wire::start(None, FIRST);
-    let page = wire.import("mixed-meters.musicxml", source.as_bytes());
+    let library = Library::new();
+    fixture(&library, source.as_bytes());
+    let mut wire = Wire::start(Some(&library.0), FIRST);
+    let page = wire.open_managed();
+    assert_eq!(page["score"]["measureCount"], 2);
+    assert_guitar(&page, 1, 0);
+    assert_eq!(
+        bar_view(&page, 0, 2)["voices"][0]["cells"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
     let copied = done(wire.call(bars(&page, 1, "copy", 1, 1)))["page"].clone();
     let mismatch = wire.call(paste(&copied, 2, "paste", 2, 2, 1, false));
     assert_eq!(
@@ -1222,8 +1220,14 @@ fn legacy_insert_inherits_each_edge_and_explicit_insert_can_choose_another_meter
     let second = r#"<measure number="2"><attributes><time><beats>2</beats><beat-type>2</beat-type></time></attributes>
         <note><rest/><duration>4</duration><voice>1</voice><type>whole</type></note></measure>"#;
     let mixed = original.replace("</part>", &format!("{second}</part>"));
-    let mut wire = Wire::start(None, FIRST);
-    let page = wire.import("mixed-insertion.musicxml", mixed.as_bytes());
+    let library = Library::new();
+    fixture(&library, mixed.as_bytes());
+    let mut wire = Wire::start(Some(&library.0), FIRST);
+    let page = wire.open_managed();
+    assert_eq!(page["score"]["measureCount"], 2);
+    assert_guitar(&page, 1, 0);
+    assert_eq!(cells(&page, 2)[0]["kind"], "rest");
+    assert_eq!(cells(&page, 2)[0]["value"]["base"], "whole");
     let before = done(wire.call(bars(&page, 1, "insertBefore", 1, 2)))["page"].clone();
     assert_eq!(
         before["score"]["measures"][0]["meter"],

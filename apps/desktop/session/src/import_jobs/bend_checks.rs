@@ -1,7 +1,6 @@
-use std::{sync::atomic::AtomicBool, time::Duration};
-
 use serde_json::{Value, json};
 
+use super::tests::{fixture_gp_response, real_gp_response};
 use super::transition_checks::{
     LABEL_AND_DISPLAY, add_diagnostic, gp7_program_25, layout_proof_rejections,
 };
@@ -19,19 +18,12 @@ const PROOF: &str = "/gp_qualification/written_bends";
 const CLAIM: &str = "gpWrittenBends";
 const BEAT: &str = "/score/parts/0/staves/0/voices/1/0/notes";
 
-fn response(bytes: &[u8]) -> Value {
+fn response(bytes: &[u8], receive: fn(&SourceUpload) -> Vec<u8>) -> Value {
     let source = SourceUpload {
         name: NAME.to_owned(),
         bytes: bytes.to_vec(),
     };
-    let bytes = linux::parse(
-        &worker_path(),
-        &source,
-        &AtomicBool::new(false),
-        Duration::from_secs(10),
-    )
-    .unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+    serde_json::from_slice(&receive(&source)).unwrap()
 }
 
 fn decode(wire: &Value, bytes: &[u8], name: &str) -> Completion {
@@ -96,7 +88,7 @@ fn marked_index(tones: &Value) -> usize {
 
 #[test]
 fn the_host_requires_named_proof_records_and_exact_coordinate_pairs() {
-    let wire = response(BENT);
+    let wire = response(BENT, fixture_gp_response);
     assert!(decode(&wire, BENT, NAME).unwrap().report.editable, "{wire}");
     let marked = marked_index(&wire.pointer(PROOF).unwrap()["bars"][0]["beats"][0]["tones"]);
     let tone = format!("/bars/0/beats/0/tones/{marked}");
@@ -180,7 +172,7 @@ fn the_host_requires_named_proof_records_and_exact_coordinate_pairs() {
 
 #[test]
 fn the_host_refuses_changed_claims_coordinates_and_owners_from_the_real_worker() {
-    let wire = response(BENT);
+    let wire = response(BENT, real_gp_response);
     let prepared = decode(&wire, BENT, NAME).unwrap();
     assert!(prepared.report.editable, "{:?}", prepared.report);
     assert_eq!(
@@ -280,7 +272,7 @@ fn the_host_refuses_changed_claims_coordinates_and_owners_from_the_real_worker()
         "plain sibling dropped from proof",
     );
 
-    let clean = response(CLEAN);
+    let clean = response(CLEAN, real_gp_response);
     assert!(decode(&clean, CLEAN, NAME).unwrap().report.editable);
     let mut injected = clean.clone();
     at(&mut injected, BEAT)[projected]["bend"] = json!([[0, 0], [50, 4], [100, 4]]);
@@ -294,7 +286,7 @@ fn the_host_refuses_changed_claims_coordinates_and_owners_from_the_real_worker()
 
 #[test]
 fn the_host_binds_the_real_worker_proof_to_the_upload_and_owns_the_disclosure() {
-    let wire = response(BENT);
+    let wire = response(BENT, real_gp_response);
     for (bytes, name) in [(BENT, "different.gp"), (CLEAN, NAME)] {
         assert_eq!(
             decode(&wire, bytes, name).unwrap_err().reason,
@@ -326,7 +318,7 @@ fn the_host_binds_the_real_worker_proof_to_the_upload_and_owns_the_disclosure() 
     // A real fatal result has no bend qualification or prepared score. Only
     // change its diagnosis so rejection cannot depend on a mismatched claim.
     let malformed = b"unrecognized synthetic score";
-    let mut fatal = response(malformed);
+    let mut fatal = response(malformed, real_gp_response);
     let valid_failure = decode(&fatal, malformed, NAME).unwrap();
     assert!(!valid_failure.report.editable && valid_failure.project.is_none());
     assert_eq!(fatal["report"]["diagnostics"][0]["severity"], "fatal");
@@ -377,7 +369,7 @@ fn the_host_checks_layout_disclosures_in_a_real_bend_response() {
             ),
         )
     });
-    let received = response(&bytes);
+    let received = response(&bytes, real_gp_response);
     assert_eq!(received.pointer(PROOF).unwrap()["program"], 25);
     let valid = decode(&received, &bytes, NAME).unwrap();
     assert!(
@@ -423,7 +415,7 @@ fn the_host_checks_layout_disclosures_in_a_real_bend_response() {
 
 #[test]
 fn a_full_worker_warning_envelope_cannot_suppress_the_bend_disclosure() {
-    let mut canonical = response(BENT);
+    let mut canonical = response(BENT, fixture_gp_response);
     let warning = json!({
         "code":"gpTrackLabel",
         "severity":"loss",
@@ -464,7 +456,7 @@ fn a_full_worker_warning_envelope_cannot_suppress_the_bend_disclosure() {
 
 #[test]
 fn the_host_refuses_a_zero_opening_tempo_even_when_its_claim_matches() {
-    let mut wire = response(TEMPO);
+    let mut wire = response(TEMPO, fixture_gp_response);
     assert!(decode(&wire, TEMPO, NAME).unwrap().report.editable);
     assert_eq!(wire["gp_qualification"]["opening_quarter_bpm"], 120);
     assert_eq!(wire["score"]["tempos"][0]["per_minute"], json!([120, 1]));
@@ -475,7 +467,7 @@ fn the_host_refuses_a_zero_opening_tempo_even_when_its_claim_matches() {
 
 #[test]
 fn a_worker_bend_diagnostic_cannot_be_promoted_to_ordinary_editable_notes() {
-    let mut wire = response(MISSING_MARKER);
+    let mut wire = response(MISSING_MARKER, fixture_gp_response);
     let review = decode(&wire, MISSING_MARKER, NAME).unwrap();
     assert!(!review.report.editable);
     assert!(

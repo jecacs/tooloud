@@ -15,6 +15,10 @@ use zip::write::SimpleFileOptions;
 #[path = "support/gp6_containers.rs"]
 mod gp6_containers;
 
+#[path = "support/import_blocker.rs"]
+mod import_blocker;
+use import_blocker::Blocker;
+
 const SCORE: &str = "Content/score.gpif";
 const MARKER: &str = r#"<Property name="Bended"><Enable /></Property>"#;
 const EARLY: [[u8; 2]; 3] = [[0, 0], [50, 4], [100, 4]];
@@ -451,6 +455,18 @@ fn each_authored_shape_opens_with_its_exact_times_and_unraised_spelling() {
     }
 }
 
+const FIRST_ATTACK: Option<[u16; 5]> = Some([1, 1, 1, 1, 1]);
+const UNEDITABLE_BEND: Blocker = Blocker::review_only(
+    "gpBend",
+    "This GP bend is outside the editable import profile.",
+    FIRST_ATTACK,
+);
+const UNOWNED_BEND: Blocker = Blocker::review_only(
+    "gpBend",
+    "A GP bend declaration is misplaced or has no written occurrence.",
+    None,
+);
+
 fn assert_refusal(
     host: &mut Host,
     page: &Value,
@@ -487,7 +503,7 @@ fn out_of_profile_declarations_never_open_as_plain_notes() {
         assert_refusal(&mut host, &scratch, generation, name, bytes, format)
     };
     let report = refuse("missing-marker.gp", fixture!("gp7-missing-marker"), "gp7");
-    check_opening_diagnostic(&report, "gpBend");
+    UNEDITABLE_BEND.check(&report, "missing-marker");
 
     let valid = gpif(fixture!("gp7-early-sibling"));
     let clean = gpif(fixture!("gp7-clean"));
@@ -594,7 +610,22 @@ fn out_of_profile_declarations_never_open_as_plain_notes() {
             ),
         ),
     ] {
-        refuse(&format!("{name}.gp"), &archive(&xml), "gp7");
+        let blocker = match name {
+            "unused" | "misplaced" => UNOWNED_BEND,
+            "ignored-transition" | "ignored-vibrato" => Blocker::review_only(
+                "gpProfile",
+                "The GP master track contains controls outside the notation profile.",
+                None,
+            ),
+            "unsupported-voices" => Blocker::fatal(
+                "gpVoice",
+                "A paired GP staff bar reuses a voice definition.",
+                Some([1, 1, 2, 1, 0]),
+            ),
+            _ => UNEDITABLE_BEND,
+        };
+        let report = refuse(&format!("{name}.gp"), &archive(&xml), "gp7");
+        blocker.check(&report, name);
     }
 
     let namespaced = change(
@@ -603,7 +634,12 @@ fn out_of_profile_declarations_never_open_as_plain_notes() {
         &MARKER.replace("<Enable", r#"<Enable xmlns="urn:example""#),
     );
     let report = refuse("namespace.gp", &archive(&namespaced), "gpFamily");
-    assert_eq!(codes(&report, "unsupportedXmlNamespace"), 1);
+    Blocker::fatal(
+        "unsupportedXmlNamespace",
+        "The GPIF payload must use unqualified element names without a default namespace.",
+        None,
+    )
+    .check(&report, "namespace");
 
     // All three aliases still sound at the same G on string 1 fret 3.
     let pre = gpif(fixture!("gp7-prebend"));
@@ -628,7 +664,18 @@ fn out_of_profile_declarations_never_open_as_plain_notes() {
                 &format!("<Step>{step}</Step><Accidental>{alteration}</Accidental>"),
             );
             assert_ne!(marked, xml);
-            refuse(&format!("{variant}-{alias}.gp"), &archive(&marked), "gp7");
+            let name = format!("{variant}-{alias}.gp");
+            let report = refuse(&name, &archive(&marked), "gp7");
+            let blocker = if variant == "raised" {
+                Blocker::fatal(
+                    "gpFingeringConflict",
+                    "The GP reader pitch disagrees with source tuning, capo or fingering.",
+                    FIRST_ATTACK,
+                )
+            } else {
+                UNEDITABLE_BEND
+            };
+            blocker.check(&report, &name);
         }
     }
 
@@ -638,7 +685,7 @@ fn out_of_profile_declarations_never_open_as_plain_notes() {
         "<GPVersion>8.1</GPVersion>",
     );
     let report = refuse("exercise-gp8.gp", &archive(&gp8), "gp8");
-    check_opening_diagnostic(&report, "gpBend");
+    UNEDITABLE_BEND.check(&report, "exercise-gp8");
     let legacy = include_str!("../../../../tests/fixtures/import/legacy/open-e.gpif");
     let gpx = change(legacy, "<GPIF>", "<GPIF><GPVersion>6.1.4</GPVersion>");
     let stop = "<Fret>3</Fret></Property>";
@@ -661,7 +708,7 @@ fn out_of_profile_declarations_never_open_as_plain_notes() {
         };
         let name = format!("bend-{variant}.gpx");
         let report = refuse(&name, &wrap(&marked_gpx), "gp6");
-        check_opening_diagnostic(&report, "gpBend");
+        UNEDITABLE_BEND.check(&report, &name);
 
         let mut clean_host = Host::default();
         let scratch = open(&mut clean_host);

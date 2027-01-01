@@ -8,12 +8,29 @@ pub(super) struct Track<'a> {
     pub guitar: Gpif,
     pub diagrams: BTreeSet<&'a str>,
     pub checked_beats: BTreeMap<&'a str, Beat>,
+    pub chord_label_occurrences: usize,
     pub legacy_bank: Option<&'a str>,
     pub losses: BTreeMap<&'static str, Location>,
     pub vibrato: Vibrato,
 }
 
 impl Track<'_> {
+    pub fn describe_chord_omissions(&mut self) {
+        if self.chord_label_occurrences > 1
+            && let Some(notice) = self
+                .guitar
+                .review
+                .warnings
+                .iter_mut()
+                .find(|issue| issue.code == "gpChordDisplay")
+        {
+            notice.message = format!(
+                "The editor keeps the sounded notes and omits {} chord labels and their diagram artwork.",
+                self.chord_label_occurrences,
+            );
+        }
+    }
+
     /// Names every gesture declared so far in the track's one vibrato loss,
     /// which keeps the place and location of the first declaration.
     pub fn name_vibrato(&mut self, declared: Vibrato) {
@@ -370,12 +387,14 @@ pub(super) fn read(
             pick_static_sound: None,
             has_diagram_catalog,
             has_competing_pick_techniques: false,
+            has_unchecked_minor_key: false,
             pickup: false,
             bars: Vec::new(),
             review,
         },
         diagrams,
         checked_beats: BTreeMap::new(),
+        chord_label_occurrences: 0,
         legacy_bank,
         losses: losses
             .into_iter()

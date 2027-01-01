@@ -256,11 +256,34 @@ fn writing_vibrato_does_not_authorize_omitting_playback_routing_or_bank() {
             xml.replacen(midi, playback, 1)
         });
         let result = parse_gp("playback.gp", &presented).prepare();
-        assert!(
-            result.report.diagnostics.iter().any(|row| row.code == code),
-            "{code}: {:?}",
-            result.report
-        );
         assert!(!result.report.editable, "{code}: {:?}", result.report);
+        assert_eq!(result.report.fatal, 0);
+        let primary = &result.report.diagnostics[0];
+        assert_eq!(primary.code, "gpVibrato");
+        assert!(primary.review_only_cause);
+        assert_eq!(
+            primary.location,
+            Some(Location {
+                part: 1,
+                staff: 1,
+                voice: 1,
+                measure: 1,
+                element: 1
+            })
+        );
+        let disclosure = result
+            .report
+            .diagnostics
+            .iter()
+            .find(|row| row.code == code)
+            .unwrap();
+        assert_eq!(
+            disclosure.location,
+            Some(Location {
+                part: 1,
+                ..Location::default()
+            })
+        );
+        assert!(!disclosure.review_only_cause);
     }
 }

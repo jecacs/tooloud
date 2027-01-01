@@ -272,6 +272,14 @@ fn paired_report(report: &Json) {
             .iter()
             .any(|name| name == "orderedGuitarParts" || name == "singleGuitarStaffVoice")
     );
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["code"] != "partLabel"),
+        "Generated GP part labels must not enter the MusicXML source-label report."
+    );
 }
 
 /// Positions and durations in sixteenths, each 240 ticks at 960 ticks per quarter.
@@ -1197,7 +1205,7 @@ fn real_worker_has_wire_headroom_and_refuses_excess_aggregate_written_events() {
     let refused = candidate.prepare();
     assert_fatal(
         &serde_json::to_value(&refused.report).unwrap(),
-        "xmlStructureLimit",
+        "gpProjectionLimit",
         Json::Null,
     );
     assert!(refused.project.is_none());
@@ -1642,7 +1650,7 @@ fn unsupported_raw_chord_members_refuse_the_whole_score_at_the_occurrence() {
             ("tuplet", rhythm("</Rhythm>", "<PrimaryTuplet num=\"3\" den=\"2\"/></Rhythm>"), "gpVoice", opening.clone()),
             ("marked", definition("</Note>", "<LetRing/></Note>"), "gpLetRing", opening.clone()),
             ("tie", definition("</Note>", "<Tie origin=\"true\" destination=\"false\"/></Note>"), "gpTie", opening),
-            ("single paired guitar", single, "gpVoice", at(1, 1, 1, 0, 0)),
+            ("single paired guitar", single, "gpVoice", at(1, 1, 1, 2, 3)),
             ("second bar occurrence", last_second_lane(&later, "2 3 4 5 4"), "gpNoteReuse", at(2, 1, 2, 2, 4)),
         ].into_iter().enumerate() {
             let (token, report) = upload(&mut host, &blank, &format!("{case}.gp"), &archive(&input), index as u32 + 1);
@@ -1651,6 +1659,116 @@ fn unsupported_raw_chord_members_refuse_the_whole_score_at_the_occurrence() {
             assert_eq!(selected(&mut host, &blank), blank);
         }
     }
+}
+
+fn second_bar_part_holds(holds: &[Json], target_part: &Json) -> Vec<(u64, u64, u64)> {
+    let mut actual: Vec<_> = holds
+        .iter()
+        .filter(|hold| hold["part"] == *target_part)
+        .map(|hold| {
+            (
+                hold["start"].as_u64().unwrap(),
+                hold["end"].as_u64().unwrap(),
+                hold["key"].as_u64().unwrap(),
+            )
+        })
+        .filter(|&(start, end, _)| start < 192_000 && end > 96_000)
+        .collect();
+    actual.sort_unstable();
+    actual
+}
+
+#[test]
+fn second_bar_hold_selection_detects_a_hold_entering_from_the_previous_bar() {
+    let part = json!("2");
+    let entering = json!({"part":"2","start":72_000,"end":96_001,"key":55});
+    let second = json!({"part":"2","start":96_000,"end":120_000,"key":62});
+    assert_eq!(
+        second_bar_part_holds(&[entering, second.clone()], &part),
+        [(72_000, 96_001, 55), (96_000, 120_000, 62)]
+    );
+
+    let first = json!({"part":"2","start":72_000,"end":96_000,"key":55});
+    let next = json!({"part":"2","start":192_000,"end":216_000,"key":64});
+    let other = json!({"part":"1","start":72_000,"end":96_001,"key":55});
+    assert_eq!(
+        second_bar_part_holds(&[first, second, next, other], &part),
+        [(96_000, 120_000, 62)]
+    );
+}
+
+fn assert_overlap_music(host: &mut Host, page: &Json, simultaneous: bool) {
+    type Tone = (u64, u64, u64);
+    let voice_rows = &part(page, 1)["staves"][0]["bars"][1]["voices"];
+    assert_eq!(voice_rows[0]["voice"], 1);
+    assert_eq!(voice_rows[1]["voice"], 2);
+    let first = cells(page, 1, 1, 0);
+    let second = cells(page, 1, 1, 1);
+    assert_eq!(first.len(), 4);
+    assert_eq!(second.len(), 5);
+    let notes = |cell: &Json, expected: &[Tone]| {
+        assert_eq!(cell["kind"], "notes");
+        let mut actual: Vec<Tone> = cell["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tone| {
+                (
+                    tone["stop"]["string"].as_u64().unwrap(),
+                    tone["stop"]["fret"].as_u64().unwrap(),
+                    tone["midi"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    };
+    let quarter = json!({"base":"quarter","dots":0,"tuplet":null});
+    for (number, cell) in first.iter().enumerate() {
+        assert_eq!(cell["onset"], number.to_string());
+        assert_eq!(cell["value"], quarter);
+        if simultaneous {
+            notes(cell, &[(4, 2, 52), (5, 0, 45)]);
+        } else if number == 0 {
+            notes(cell, &[(3, 2, 57), (5, 0, 45)]);
+        } else {
+            assert_eq!(cell["kind"], "rest");
+        }
+    }
+    assert_eq!(second[0]["kind"], "rest");
+    assert_eq!(second[0]["onset"], "0");
+    assert_eq!(
+        second[0]["value"],
+        json!({"base":"eighth","dots":1,"tuplet":null})
+    );
+    assert_eq!(second[1]["onset"], "3/4");
+    assert_eq!(
+        second[1]["value"],
+        json!({"base":"sixteenth","dots":0,"tuplet":null})
+    );
+    notes(&second[1], &[(2, 3, 62)]);
+    for (number, cell) in (1..=3).zip(&second[2..]) {
+        assert_eq!(cell["onset"], number.to_string());
+        assert_eq!(cell["value"], quarter);
+        notes(cell, &[(2, 3, 62), (3, 0, 55)]);
+    }
+
+    let target_part = &part(page, 1)["part"];
+    let result = preview(host, page, 48_000);
+    let actual = second_bar_part_holds(result["holds"].as_array().unwrap(), target_part);
+    let mut expected = vec![(114_000, 120_000, 62)];
+    if simultaneous {
+        for start in [96_000, 120_000, 144_000, 168_000] {
+            expected.extend([(start, start + 24_000, 45), (start, start + 24_000, 52)]);
+        }
+    } else {
+        expected.extend([(96_000, 120_000, 45), (96_000, 120_000, 57)]);
+    }
+    for start in [120_000, 144_000, 168_000] {
+        expected.extend([(start, start + 24_000, 55), (start, start + 24_000, 62)]);
+    }
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -1729,14 +1847,19 @@ fn overlapping_chords_keep_their_members_together_and_share_no_string_or_key() {
             if lane_index == 0 {
                 paired_report(&report);
                 let page = call(&mut host, approve(&token, 20 + generation))["page"].clone();
-                if owner != 0 {
-                    assert_eq!(
-                        cells(&page, owner - 2, 1, 0)[0]["notes"]
-                            .as_array()
-                            .unwrap()
-                            .len(),
+                match index {
+                    0 => assert_eq!(
+                        cells(&page, 0, 1, 0)[0]["notes"].as_array().unwrap().len(),
                         2
-                    );
+                    ),
+                    1 => assert_overlap_music(&mut host, &page, true),
+                    2 => assert!(
+                        cells(&page, 1, 1, 0)
+                            .iter()
+                            .all(|cell| cell["kind"] == "rest")
+                    ),
+                    3 => assert_overlap_music(&mut host, &page, false),
+                    _ => unreachable!("only four source variants qualify"),
                 }
             } else {
                 assert_fatal(&report, "gpVoice", at(2, 1, 2, owner, lane_index + 1));

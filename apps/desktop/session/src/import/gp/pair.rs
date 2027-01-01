@@ -24,7 +24,7 @@ use super::super::{
 };
 use super::{
     BASE_CAPABILITIES, MAX_PROJECTION,
-    preflight::{Beat, Gpif, Note, STANDARD_TUNING, plain_paired_chord, references},
+    preflight::{self, Beat, Gpif, Note, STANDARD_TUNING, plain_paired_chord, references},
     problem,
 };
 
@@ -270,14 +270,11 @@ const QUARTER: Value = Value {
     tuplet: None,
 };
 
-/// An otherwise unsupported additional lane keeps the stock GP refusal.
 pub(super) fn ineligible() -> Issue {
-    references::additional_voice().at(Location {
-        part: 1,
-        staff: 1,
-        measure: 1,
-        ..Location::default()
-    })
+    problem(
+        "gpVoice",
+        "This score is outside the editable paired GP voice profile.",
+    )
 }
 
 pub(super) fn ticks(value: Rational) -> Option<i64> {
@@ -356,7 +353,7 @@ impl Proof {
             let written_before = budget.written;
             for (index, bar) in track.bars.iter().enumerate() {
                 if has_second == bar.second_voice.is_empty() {
-                    return Err(pair_source_issue(multipart, part, index, Some(2)));
+                    return Err(pair_source_issue(part, index, Some(2)));
                 }
                 for lane in [&bar.beats, &bar.second_voice] {
                     for beat in lane {
@@ -544,13 +541,75 @@ fn bar_location(part: u16, index: usize, voice: Option<u8>) -> Location {
     }
 }
 
-fn pair_source_issue(multipart: bool, part: u16, index: usize, voice: Option<u8>) -> Issue {
-    let issue = ineligible();
-    if multipart {
-        issue.at(bar_location(part, index, voice))
-    } else {
-        issue
+fn pair_source_issue(part: u16, index: usize, voice: Option<u8>) -> Issue {
+    problem(
+        "gpVoice",
+        "The occupied voice slots of a paired GP guitar must stay the same in every bar.",
+    )
+    .at(bar_location(part, index, voice))
+}
+
+fn paired_bar_span(key: i8, meter: [u8; 2]) -> Result<(Rational, i64), Issue> {
+    KeySignature::new(key).map_err(|error| problem("gpKey", error.to_string()))?;
+    let length = TimeSignature::new(meter[0], meter[1])
+        .map_err(|error| problem("gpMeter", error.to_string()))?
+        .nominal_length()
+        .value();
+    if !editor_measure_length(length) {
+        return Err(problem(
+            "gpVoice",
+            "A paired GP bar may contain at most 32 quarter notes of time.",
+        ));
     }
+    let limit = ticks(length).ok_or_else(|| {
+        problem(
+            "gpMeter",
+            "A paired GP bar length must fit the exact GP tick grid.",
+        )
+    })?;
+    Ok((length, limit))
+}
+
+fn source_bar_issue(bar: &preflight::Bar, location: Location) -> Issue {
+    if location.voice == 0 {
+        return paired_bar_span(bar.key, bar.meter)
+            .err()
+            .unwrap_or_else(ineligible)
+            .at(location);
+    }
+    let lane = if location.voice == 1 {
+        &bar.beats
+    } else {
+        &bar.second_voice
+    };
+    if lane.len() > EDITABLE_EVENTS_PER_BAR {
+        return problem(
+            "gpVoice",
+            "A paired GP voice may contain at most 128 written events in one bar.",
+        )
+        .at(location);
+    }
+    if let Some(beat) = location
+        .element
+        .checked_sub(1)
+        .and_then(|index| lane.get(index as usize))
+        && let Ok((value, _)) = beat.rhythm.written_value()
+        && ticks(value.length().value()).is_none()
+    {
+        return problem(
+            "gpRhythm",
+            "A paired GP written value must fit the exact GP tick grid.",
+        )
+        .at(location);
+    }
+    if let Err(issue) = preflight::complete_bar(lane, bar.meter, false) {
+        return issue.at(location);
+    }
+    problem(
+        "gpVoice",
+        "Paired GP tones need matching written pitches and independent strings and sounding keys.",
+    )
+    .at(location)
 }
 
 fn source_bars(guitar: &Gpif, part: u16, multipart: bool) -> Result<Vec<Bar>, Issue> {
@@ -565,14 +624,10 @@ fn source_bars(guitar: &Gpif, part: u16, multipart: bool) -> Result<Vec<Bar>, Is
                     .enumerate()
                     .map(|(beat_number, beat)| {
                         source_beat(beat, multipart).map_err(|issue| {
-                            if multipart {
-                                issue.at(Location {
-                                    element: beat_number as u32 + 1,
-                                    ..bar_location(part, index, Some(voice))
-                                })
-                            } else {
-                                issue
-                            }
+                            issue.at(Location {
+                                element: beat_number as u32 + 1,
+                                ..bar_location(part, index, Some(voice))
+                            })
                         })
                     })
                     .collect::<Result<Vec<_>, Issue>>()
@@ -590,9 +645,9 @@ fn source_bars(guitar: &Gpif, part: u16, multipart: bool) -> Result<Vec<Bar>, Is
                 .validate(bar_location(part, index, None), multipart)
                 .map_err(|location| {
                     if multipart {
-                        ineligible().at(location)
+                        references::additional_voice().at(location)
                     } else {
-                        ineligible()
+                        source_bar_issue(bar, location)
                     }
                 })?;
             Ok(checked)
@@ -778,14 +833,22 @@ fn matches_note(note: &NoteData, stop: Stop, written: Pitch, location: Location)
 }
 
 fn source_tone(note: &Note) -> Result<(Stop, Pitch), Issue> {
-    let string = note
-        .physical_string(STANDARD_TUNING.len())
-        .ok_or_else(ineligible)?;
+    let string = note.physical_string(STANDARD_TUNING.len()).ok_or_else(|| {
+        problem(
+            "gpStop",
+            "A paired GP note addresses an unavailable source string.",
+        )
+    })?;
     let stop = Stop {
         string,
         fret: note.fret,
     };
-    let midi = midi_at_stop(stop).ok_or_else(ineligible)?;
+    let midi = midi_at_stop(stop).ok_or_else(|| {
+        problem(
+            "gpStop",
+            "A paired GP note exceeds the checked 24-fret neck.",
+        )
+    })?;
     let concert = note.concert.ok_or_else(ineligible)?;
     let written = note.written.ok_or_else(ineligible)?;
     if concert.midi()? != midi
@@ -830,15 +893,7 @@ impl Bar {
     /// spans. Disjoint ordered lanes allow a single merge across both streams.
     /// One voice may be silent for the bar, but not both.
     fn validate(&self, location: Location, multipart: bool) -> Result<Rational, Location> {
-        KeySignature::new(self.key).map_err(|_| location)?;
-        let length = TimeSignature::new(self.meter[0], self.meter[1])
-            .map_err(|_| location)?
-            .nominal_length()
-            .value();
-        if !editor_measure_length(length) {
-            return Err(location);
-        }
-        let limit = ticks(length).ok_or(location)?;
+        let (length, limit) = paired_bar_span(self.key, self.meter).map_err(|_| location)?;
         let [first, additional @ ..] = self.lanes.as_slice() else {
             return Err(location);
         };

@@ -9,8 +9,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use librecompose_desktop_session::{
     Host,
     import::{
-        CANDIDATE_LIMIT, Candidate, Location, Prepared, SourceFormat, archive::Archive,
-        parse_xml_or_mxl,
+        CANDIDATE_LIMIT, Candidate, Diagnostic, Location, Prepared, Severity, SourceFormat,
+        archive::Archive, parse_xml_or_mxl,
     },
 };
 use librecompose_project_core::{Alteration, Dynamic, NoteValue, Rational, Step, WrittenValue};
@@ -155,19 +155,20 @@ fn assert_review_only(xml: &str, code: &str, location: Option<Location>) {
     );
 }
 
-fn assert_gp_refusal(xml: &str, code: &str, location: Location) {
+fn assert_gp_refusal(xml: &str, code: &str, location: Location) -> Diagnostic {
     let wire = worker(&package(xml));
     assert!(wire["score"].is_null(), "{}", wire["report"]);
     let result = prepared(wire);
     assert!(!result.report.editable, "{:?}", result.report);
     assert_eq!(result.report.fatal, 1, "{:?}", result.report);
     assert!(result.project.is_none());
-    let issue = &result.report.diagnostics[0];
+    let issue = result.report.diagnostics.into_iter().next().unwrap();
     assert_eq!(
         (issue.code.as_str(), issue.location),
         (code, Some(location)),
         "{issue:?}"
     );
+    issue
 }
 
 #[test]
@@ -226,7 +227,7 @@ fn gp8_overdrive_keeps_written_score_and_discloses_static_omissions() {
 }
 
 #[test]
-fn gp8_inactive_multivoice_requires_an_explicit_version_and_one_actual_voice() {
+fn gp8_inactive_multivoice_layout_requires_an_explicit_version() {
     let plain = source(GUITAR, "8.1.5");
     let with_layout = |xml: &str, layout: &str| xml.replace("</GPIF>", &format!("{layout}</GPIF>"));
     let result = prepared(worker(&package(&with_layout(&plain, INACTIVE_LAYOUT))));
@@ -253,8 +254,13 @@ fn gp8_inactive_multivoice_requires_an_explicit_version_and_one_actual_voice() {
         assert!(result.report.editable, "{:?}", result.report);
         report_has(&result, "gpScoreLayout");
     }
+}
 
-    let extra_voice = with_layout(&plain, INACTIVE_LAYOUT)
+#[test]
+fn inactive_multivoice_without_opening_tempo_reports_that_prerequisite() {
+    let plain = source(GUITAR, "8.1.5");
+    let extra_voice = plain
+        .replace("</GPIF>", &format!("{INACTIVE_LAYOUT}</GPIF>"))
         .replace("0 -1 -1 -1", "0 1 -1 -1")
         .replace(
             "</Voice></Voices>",
@@ -262,13 +268,97 @@ fn gp8_inactive_multivoice_requires_an_explicit_version_and_one_actual_voice() {
         );
     assert_gp_refusal(
         &extra_voice,
-        "gpVoice",
+        "gpTempo",
         Location {
             part: 1,
             staff: 1,
             measure: 1,
             ..Location::default()
         },
+    );
+}
+
+#[test]
+fn inactive_multivoice_with_supported_tempo_checks_the_actual_occupied_slots() {
+    const PAIRED: &[u8] = include_bytes!("../../../../tests/fixtures/import/paired/two-voices.gp");
+    let paired = source(PAIRED, "").replace("</GPIF>", &format!("{INACTIVE_LAYOUT}</GPIF>"));
+    assert!(paired.contains("<Value>120 2</Value>"));
+    let accepted = prepared(worker(&package(&paired)));
+    assert!(accepted.report.editable, "{:?}", accepted.report);
+    report_has(&accepted, "gpScoreLayout");
+    assert!(
+        accepted
+            .report
+            .capabilities
+            .iter()
+            .any(|name| name == "gpPairedVoices")
+    );
+
+    const SECOND_BAR: &str = "<Voices>2 3 -1 -1</Voices>";
+    const ORIGINAL_SECOND_VOICE: &str = r#"<Voice id="3"><Beats>2 3 4 4 4</Beats></Voice>"#;
+    assert_eq!(paired.matches(SECOND_BAR).count(), 1);
+    assert_eq!(paired.matches(ORIGINAL_SECOND_VOICE).count(), 1);
+    assert!(!paired.contains(r#"<Voice id="4">"#));
+    assert!(!paired.contains(r#"<Beat id="5">"#));
+
+    let with_rest_lane = paired
+        .replacen(
+            "</Voice></Voices>",
+            r#"</Voice><Voice id="4"><Beats>5 5 5 5</Beats></Voice></Voices>"#,
+            1,
+        )
+        .replacen(
+            "</Beat></Beats>",
+            r#"</Beat><Beat id="5"><Rhythm ref="3"/><Dynamic>MF</Dynamic></Beat></Beats>"#,
+            1,
+        );
+    let second_slot = with_rest_lane
+        .replacen(SECOND_BAR, "<Voices>2 4 -1 -1</Voices>", 1)
+        .replacen(ORIGINAL_SECOND_VOICE, "", 1);
+    let valid_rest_lane = prepared(worker(&package(&second_slot)));
+    assert!(
+        valid_rest_lane.report.editable,
+        "{:?}",
+        valid_rest_lane.report
+    );
+    assert!(
+        valid_rest_lane
+            .report
+            .capabilities
+            .iter()
+            .any(|name| name == "gpPairedVoices")
+    );
+
+    let third_slot = with_rest_lane.replacen(SECOND_BAR, "<Voices>2 3 4 -1</Voices>", 1);
+    let location = Location {
+        part: 1,
+        staff: 1,
+        measure: 2,
+        voice: 3,
+        element: 0,
+    };
+    let issue = assert_gp_refusal(&third_slot, "gpVoice", location);
+    assert_eq!(issue.severity, Severity::Fatal);
+    assert_eq!(
+        issue.message,
+        "Paired GP guitars use voice slots 1 and 2. The staff bar has an additional voice."
+    );
+
+    let reused_second = paired
+        .replacen(SECOND_BAR, "<Voices>2 1 -1 -1</Voices>", 1)
+        .replacen(ORIGINAL_SECOND_VOICE, "", 1);
+    let issue = assert_gp_refusal(
+        &reused_second,
+        "gpVoice",
+        Location {
+            voice: 2,
+            ..location
+        },
+    );
+    assert_eq!(issue.severity, Severity::Fatal);
+    assert_eq!(
+        issue.message,
+        "A paired GP staff bar reuses a voice definition."
     );
 }
 
@@ -1117,13 +1207,65 @@ fn chord_symbols_keep_independent_notes_and_reject_ambiguous_occurrences() {
         .replace("<Notes>0</Notes>", &format!("<Notes>0</Notes>{LABEL}"))
         .replace("<Beats>0 1 2 3</Beats>", "<Beats>0 1 0 3</Beats>")
         .replace("    <Beat id=\"2\"><Rhythm ref=\"0\" /></Beat>\n", "");
-    let result = prepared(worker(&package(&xml)));
-    assert!(result.report.editable, "{:?}", result.report);
-    report_has(&result, "gpChordDisplay");
-    assert_eq!(result.associations.len(), 2);
-    assert_ne!(result.associations[0].note, result.associations[1].note);
-    assert_eq!(result.associations[0].location.element, 1);
-    assert_eq!(result.associations[1].location.element, 3);
+    for version in ["7.2", "8.1.0"] {
+        let result = prepared(worker(&package(&xml.replace("8.1.0", version))));
+        assert!(result.report.editable, "{:?}", result.report);
+        let [notice] = result
+            .report
+            .diagnostics
+            .iter()
+            .filter(|issue| issue.code == "gpChordDisplay")
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("Expected exactly one chord label disclosure.");
+        };
+        assert_eq!(
+            notice.message,
+            "The editor keeps the sounded notes and omits 2 chord labels and their diagram artwork."
+        );
+        let first = notice.location.unwrap();
+        assert_eq!(
+            (
+                first.part,
+                first.staff,
+                first.measure,
+                first.voice,
+                first.element
+            ),
+            (1, 1, 1, 1, 1)
+        );
+        assert_eq!(result.associations.len(), 2);
+        assert_ne!(result.associations[0].note, result.associations[1].note);
+        assert_eq!(result.associations[0].location.element, 1);
+        assert_eq!(result.associations[1].location.element, 3);
+        let project = result.project.unwrap();
+        let events = project.score().unwrap().parts()[0].staves()[0].voices()[0].events();
+        for index in [0, 2] {
+            assert_eq!(
+                events[index].position().offset().to_string(),
+                index.to_string()
+            );
+            assert_eq!(events[index].notes().len(), 1);
+        }
+        for note in project.describe_notes() {
+            assert_eq!(note.midi(), Some(64));
+            let stop = note.fingering().unwrap();
+            assert_eq!((stop.string().get(), stop.fret().get()), (1, 0));
+        }
+    }
+
+    let singular = xml.replace("<Beats>0 1 0 3</Beats>", "<Beats>0 1 1 3</Beats>");
+    let singular = prepared(worker(&package(&singular)));
+    let notice = singular
+        .report
+        .diagnostics
+        .iter()
+        .find(|issue| issue.code == "gpChordDisplay")
+        .unwrap();
+    assert_eq!(
+        notice.message,
+        "The editor keeps the sounded notes and omits the chord label and diagram artwork."
+    );
 
     for broken in [
         xml.replace(LABEL, "<Chord>8</Chord>"),
@@ -1272,12 +1414,39 @@ fn presentation_permissions_do_not_hide_effects_or_active_preferences() {
     let display = xml.replace("</Clef>", "</Clef><XProperties><XProperty id=\"1124139520\"><Double>0.5</Double></XProperty></XProperties>");
     let result = prepared(worker(&package(&display)));
     assert!(result.report.editable, "{:?}", result.report);
-    report_has(&result, "gpBarLayout");
+    let layout = result
+        .report
+        .diagnostics
+        .iter()
+        .find(|issue| issue.code == "gpBarLayout")
+        .unwrap();
+    assert!(!layout.review_only_cause);
+    assert_eq!(
+        layout.location,
+        Some(Location {
+            part: 1,
+            staff: 1,
+            measure: 1,
+            ..Location::default()
+        })
+    );
+    let track = Location {
+        part: 1,
+        ..Location::default()
+    };
+    assert_gp_refusal(
+        &xml.replace("<Transpose>", "<Transpose><Unsupported/>"),
+        "gpTranspose",
+        track,
+    );
+    assert_gp_refusal(
+        &xml.replace("<Program>24</Program>", "<Program>0</Program>"),
+        "gpInstrument",
+        track,
+    );
     for changed in [
         display.replace("1124139520", "687935489"),
         xml.replace("<Rhythm ref=\"0\" />", "<Rhythm ref=\"0\" /><Properties><Property name=\"Brush\"><Direction>Up</Direction></Property></Properties>"),
-        xml.replace("<Transpose>", "<Transpose><Unsupported/>"),
-        xml.replace("<Program>24</Program>", "<Program>0</Program>"),
         xml.replace("<Number>64</Number>", "<Number>63</Number>"),
         xml.replace("<Time>4/4</Time>", "<Time>4/4</Time><AlternateEndings>1</AlternateEndings>"),
     ] {

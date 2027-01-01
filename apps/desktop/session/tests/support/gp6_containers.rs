@@ -57,11 +57,36 @@ pub fn filesystem(files: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 pub fn compressed(bytes: &[u8], terminal_padding: &[u8]) -> Vec<u8> {
-    struct LiteralBits {
+    compressed_tokens(bytes, terminal_padding, None)
+}
+
+// Only the legacy container target needs to emit a deliberate back reference.
+#[allow(dead_code)]
+pub fn compressed_with_reference(
+    bytes: &[u8],
+    source: usize,
+    target: usize,
+    length: usize,
+) -> Vec<u8> {
+    assert!(length > 0 && source + length <= target);
+    assert!(target + length < bytes.len());
+    assert_eq!(
+        bytes[source..source + length],
+        bytes[target..target + length]
+    );
+    compressed_tokens(bytes, &[], Some((source, target, length)))
+}
+
+fn compressed_tokens(
+    bytes: &[u8],
+    terminal_padding: &[u8],
+    reference: Option<(usize, usize, usize)>,
+) -> Vec<u8> {
+    struct TokenBits {
         bytes: Vec<u8>,
         bits: u8,
     }
-    impl LiteralBits {
+    impl TokenBits {
         fn bit(&mut self, bit: u8) {
             if self.bits == 0 {
                 self.bytes.push(0);
@@ -80,15 +105,37 @@ pub fn compressed(bytes: &[u8], terminal_padding: &[u8]) -> Vec<u8> {
                 }
             }
         }
+
+        fn reference(&mut self, distance: usize, length: usize) {
+            let width = usize::BITS - distance.leading_zeros();
+            assert!(width < 16);
+            self.bit(1);
+            for shift in (0..4).rev() {
+                self.bit(((width >> shift) & 1) as u8);
+            }
+            for value in [distance, length] {
+                for shift in 0..width {
+                    self.bit(((value >> shift) & 1) as u8);
+                }
+            }
+        }
     }
 
-    let mut bits = LiteralBits {
+    let mut bits = TokenBits {
         bytes: b"BCFZ".to_vec(),
         bits: 0,
     };
     bits.bytes
         .extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-    for bytes in bytes[..bytes.len() - 1].chunks(3) {
+    let mut start = 0;
+    if let Some((source, target, length)) = reference {
+        for bytes in bytes[..target].chunks(3) {
+            bits.literal(bytes);
+        }
+        bits.reference(target - source, length);
+        start = target + length;
+    }
+    for bytes in bytes[start..bytes.len() - 1].chunks(3) {
         bits.literal(bytes);
     }
     let tail = [&bytes[bytes.len() - 1..], terminal_padding].concat();

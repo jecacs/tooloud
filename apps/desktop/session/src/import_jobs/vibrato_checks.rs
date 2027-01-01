@@ -1,5 +1,3 @@
-use std::{sync::atomic::AtomicBool, time::Duration};
-
 use serde_json::{Value, json};
 
 use super::*;
@@ -12,13 +10,7 @@ fn the_host_requires_the_workers_exact_written_vibrato_proof() {
         bytes: marked_gp_fixture(""),
     };
     let expected = Source::new(SourceFormat::MusicXml, &source.name, &source.bytes);
-    let response = linux::parse(
-        &worker_path(),
-        &source,
-        &AtomicBool::new(false),
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let response = tests::real_gp_response(&source);
     let received: Value = serde_json::from_slice(&response).unwrap();
     let read = |response: &Value| {
         decode_upload(

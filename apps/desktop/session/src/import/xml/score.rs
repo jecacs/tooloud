@@ -6,7 +6,7 @@ use librecompose_project_core::{Rational, TimeSignature, WrittenValue};
 
 use crate::{Base, Pitch, StepName, Stop, Tuplet, Value};
 
-use super::Node;
+use super::{MinorModePolicy, Node};
 use crate::import::{Candidate, Issue, Location, NOTE_LIMIT, SourceFormat, build::*};
 
 fn invalid(code: &'static str, message: impl Into<String>) -> Issue {
@@ -442,8 +442,17 @@ fn transpose(node: &Node) -> Result<[i8; 2], Issue> {
     only_attributes(node, &[])?;
     only_children(node, &["diatonic", "chromatic", "octave-change"])?;
     let oct: i16 = read(node, "octave-change")?.unwrap_or(0);
-    let diatonic: i16 = read(node, "diatonic")?.ok_or_else(|| missing("diatonic transposition"))?;
     let chromatic: i16 = number(required(node, "chromatic")?)?;
+    let diatonic: i16 = match read(node, "diatonic")? {
+        Some(steps) => steps,
+        None if chromatic == 0 => 0,
+        None => {
+            return Err(invalid(
+                "ambiguousTransposition",
+                "A nonzero MusicXML chromatic transposition needs diatonic steps to preserve its spelling.",
+            ));
+        }
+    };
     let apply = |offset: i16, steps| {
         i8::try_from(i32::from(offset) + i32::from(oct) * steps)
             .map_err(|_| invalid("transpositionRange", "The transposition is out of range."))
@@ -451,22 +460,59 @@ fn transpose(node: &Node) -> Result<[i8; 2], Issue> {
     Ok([apply(diatonic, 7)?, apply(chromatic, 12)?])
 }
 
-fn key(node: &Node, candidate: &mut Candidate, location: Location) -> Result<i8, Issue> {
+struct MinorModeNotices {
+    policy: MinorModePolicy,
+    disclosed: bool,
+}
+
+impl MinorModeNotices {
+    fn accepts_minor(&mut self, candidate: &mut Candidate, location: Location) -> bool {
+        match self.policy {
+            MinorModePolicy::RequireReview => return false,
+            MinorModePolicy::DiscloseFirst if self.disclosed => return true,
+            MinorModePolicy::DiscloseEach | MinorModePolicy::DiscloseFirst => {}
+        }
+        candidate.warning(
+            "keyMode",
+            "The key signature is preserved. The source's minor mode label is omitted.",
+            Some(location),
+        );
+        self.disclosed = true;
+        true
+    }
+}
+
+fn key(
+    node: &Node,
+    candidate: &mut Candidate,
+    location: Location,
+    minor_modes: &mut MinorModeNotices,
+) -> Result<i8, Issue> {
     only_attributes(node, &["number"])?;
     only_children(node, &["fifths", "mode"])?;
+    let fifths = required(node, "fifths");
+    let plain_fifths = fifths
+        .as_ref()
+        .is_ok_and(|field| !field.has_attributes() && !field.has_marked_text());
+    let fifths = fifths.and_then(number);
     if let Some(mode) = singleton(node, "mode")? {
-        let mode = scalar(mode)?;
-        if mode != "major" {
+        let label = scalar(mode)?;
+        let checked_minor = label == "minor"
+            && !mode.has_attributes()
+            && !mode.has_marked_text()
+            && plain_fifths
+            && fifths.is_ok();
+        if label != "major" && !(checked_minor && minor_modes.accepts_minor(candidate, location)) {
             candidate.loss(
                 "keyMode",
                 format!(
-                    "The key signature is preserved. Its mode '{mode}' is not stored separately."
+                    "The key signature is preserved. Its mode '{label}' is not stored separately."
                 ),
                 Some(location),
             );
         }
     }
-    number(required(node, "fifths")?)
+    fifths
 }
 
 fn clef(node: &Node) -> Result<Option<ClefData>, Issue> {
@@ -497,6 +543,7 @@ fn attributes(
     cursor: Rational,
     location: Location,
     candidate: &mut Candidate,
+    minor_modes: &mut MinorModeNotices,
 ) -> Result<(), Issue> {
     only_children(
         node,
@@ -576,7 +623,7 @@ fn attributes(
                 "A key signature change within a measure is outside the import profile.",
             ));
         }
-        let fifths = key(marker, candidate, location)?;
+        let fifths = key(marker, candidate, location, minor_modes)?;
         if let Some(staff) = marker.attribute("number") {
             state
                 .staff(from_text(staff, "key staff")?)?
@@ -1433,6 +1480,7 @@ fn read_measure(
     part_number: u16,
     candidate: &mut Candidate,
     notes: &mut usize,
+    minor_modes: &mut MinorModeNotices,
 ) -> Result<(), Issue> {
     if part.bars.len() >= BAR_LIMIT {
         return Err(invalid(
@@ -1479,7 +1527,15 @@ fn read_measure(
             measure.previous = None;
         }
         let outcome = match item.name.as_str() {
-            "attributes" => attributes(part, item, bar, measure.cursor, location, candidate),
+            "attributes" => attributes(
+                part,
+                item,
+                bar,
+                measure.cursor,
+                location,
+                candidate,
+                minor_modes,
+            ),
             "note" => {
                 *notes += 1;
                 if *notes > NOTE_LIMIT {
@@ -1603,7 +1659,24 @@ fn declared_parts<'a>(
                 "midi-device",
             ],
         )?;
-        scalar(required(definition, "part-name")?)?;
+        let name = scalar(required(definition, "part-name")?)?;
+        if matches!(
+            candidate.source().format,
+            SourceFormat::MusicXml | SourceFormat::Mxl
+        ) && (name != "Guitar"
+            || definition
+                .named("part-abbreviation")
+                .any(|label| !label.text().is_empty()))
+        {
+            candidate.warning(
+                "partLabel",
+                "The source part name or abbreviation is omitted. The editor uses its own part label.",
+                Some(Location {
+                    part: result.len() as u16 + 1,
+                    ..Location::default()
+                }),
+            );
+        }
         let mut names = HashMap::new();
         for instrument in definition.named("score-instrument") {
             let id = instrument
@@ -1712,7 +1785,11 @@ fn declared_parts<'a>(
     Ok(result)
 }
 
-pub(in crate::import) fn score(root: &Node, candidate: &mut Candidate) -> Result<ScoreData, Issue> {
+pub(in crate::import) fn score(
+    root: &Node,
+    candidate: &mut Candidate,
+    minor_mode: MinorModePolicy,
+) -> Result<ScoreData, Issue> {
     if root.has_default_namespace() {
         return Err(invalid(
             "unsupportedXmlNamespace",
@@ -1771,6 +1848,10 @@ pub(in crate::import) fn score(root: &Node, candidate: &mut Candidate) -> Result
         gp_transitions: Vec::new(),
     };
     let mut notes = 0;
+    let mut minor_modes = MinorModeNotices {
+        policy: minor_mode,
+        disclosed: false,
+    };
     let mut bodies = root.named("part");
     for (
         index,
@@ -1803,7 +1884,14 @@ pub(in crate::import) fn score(root: &Node, candidate: &mut Candidate) -> Result
             ..PartState::default()
         };
         for measure in source.named("measure") {
-            read_measure(&mut part, measure, index as u16 + 1, candidate, &mut notes)?;
+            read_measure(
+                &mut part,
+                measure,
+                index as u16 + 1,
+                candidate,
+                &mut notes,
+                &mut minor_modes,
+            )?;
         }
         if other_pitched_program && part.part.needs_tuning {
             candidate.loss(

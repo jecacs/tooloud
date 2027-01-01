@@ -755,7 +755,7 @@ fn unsupported_slots_cursor_and_instrument_shapes_stay_review_only_or_fatal() {
         (
             multipart,
             0,
-            &["partDisplay", "editorProfile", "editorProfile"],
+            &["partDisplay", "partLabel", "editorProfile", "editorProfile"],
         ),
         (two_staff, 0, &["editorProfile"]),
     ] {
@@ -766,6 +766,17 @@ fn unsupported_slots_cursor_and_instrument_shapes_stay_review_only_or_fatal() {
             assert_eq!(report["editable"], false, "{report}");
             assert_eq!(report["fatal"], fatal, "{report}");
             assert_eq!(codes(&report), expected, "{report}");
+            if expected.contains(&"partLabel") {
+                assert_eq!(report["losses"], 4, "{report}");
+                assert_eq!(report["diagnostics"][0]["reviewOnlyCause"], true);
+                let label = &report["diagnostics"][1];
+                assert_eq!(label["severity"], "loss");
+                assert!(label.get("reviewOnlyCause").is_none());
+                assert_eq!(
+                    label["location"],
+                    json!({"part":2, "staff":0, "voice":0, "measure":0, "element":0})
+                );
+            }
             require_refusal(&mut host, &token, 2);
             assert_eq!(read(&mut host, &original, 1), original);
         }

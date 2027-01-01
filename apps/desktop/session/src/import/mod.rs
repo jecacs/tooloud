@@ -551,10 +551,22 @@ pub fn parse_xml_or_mxl(name: &str, bytes: &[u8]) -> Candidate {
     }
 }
 
-/// Reads score-partwise 4.0, or the same bounded representation from the GP adapter.
+/// Reads score-partwise 4.0.
 pub fn parse_musicxml(source: Source, bytes: &[u8]) -> Candidate {
+    let minor_mode = match source.format {
+        SourceFormat::MusicXml | SourceFormat::Mxl => xml::MinorModePolicy::DiscloseEach,
+        _ => xml::MinorModePolicy::RequireReview,
+    };
+    parse_musicxml_tree(source, xml::read_tree(bytes), minor_mode)
+}
+
+fn parse_musicxml_tree(
+    source: Source,
+    tree: Result<xml::Node, Issue>,
+    minor_mode: xml::MinorModePolicy,
+) -> Candidate {
     let mut candidate = Candidate::new(source);
-    match xml::read_tree(bytes).and_then(|root| xml::score(&root, &mut candidate)) {
+    match tree.and_then(|root| xml::score(&root, &mut candidate, minor_mode)) {
         Ok(data) => candidate.score = Some(data),
         Err(issue) => candidate.issue(issue),
     }

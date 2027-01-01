@@ -6,3 +6,5 @@
 - Beat 1 has open strings 1 and 6 at forte. Only string 6 is palm muted.
 - Beat 2 is a written quarter rest with piano. Beat 3 reuses the first-string note definition and is mezzo-forte.
 - Beat 4 is an unmarked written quarter rest.
+
+The checked `explicit-levels.gpif` source is the original score member. From the repository root, run `python3 tests/fixtures/import/generate_paired_and_dynamics.py` to recreate this archive and the paired exercises. Add `--check` to compare all four files byte for byte without writing.

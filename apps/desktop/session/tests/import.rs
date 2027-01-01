@@ -1132,3 +1132,326 @@ fn tempo_offsets_keep_written_and_sounding_positions_distinct() {
         assert_eq!(issue.location.unwrap().measure, 1);
     }
 }
+
+fn interchange_mxl(score: &str) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in [
+        (
+            "META-INF/container.xml",
+            r#"<container><rootfiles><rootfile full-path="exercise.musicxml"/></rootfiles></container>"#,
+        ),
+        ("exercise.musicxml", score),
+    ] {
+        archive
+            .start_file(name, SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(data.as_bytes()).unwrap();
+    }
+    archive.finish().unwrap().into_inner()
+}
+
+#[test]
+fn interchange_reports_omitted_part_labels_without_blocking() {
+    let source = guitar_xml();
+    for (label, losses) in [
+        ("<part-name>Guitar</part-name>", 0),
+        ("<part-name>Lead Solo</part-name>", 1),
+        (
+            "<part-name>Guitar</part-name><part-abbreviation>Gtr.</part-abbreviation>",
+            1,
+        ),
+        (
+            "<part-name>Lead Solo</part-name><part-abbreviation>Lead</part-abbreviation>",
+            1,
+        ),
+    ] {
+        let renamed = source.replace("<part-name>Guitar</part-name>", label);
+        let packed = interchange_mxl(&renamed);
+        for (name, data) in [
+            ("exercise.musicxml", renamed.as_bytes()),
+            ("exercise.mxl", packed.as_slice()),
+        ] {
+            let result = parse_xml_or_mxl(name, data).prepare();
+            assert!(result.report.editable, "{:?}", result.report);
+            assert_eq!(result.report.fatal, 0, "{label}");
+            assert_eq!(result.report.losses, losses, "{label}");
+            if losses == 1 {
+                let [issue] = result.report.diagnostics.as_slice() else {
+                    panic!("Expected one disclosure: {:?}", result.report);
+                };
+                assert_eq!(issue.code, "partLabel");
+                assert!(!issue.review_only_cause);
+                assert_eq!(issue.location.unwrap().part, 1);
+            }
+            let project = result.project.unwrap();
+            let note = project.describe_notes().next().unwrap();
+            assert_eq!(note.midi(), Some(64));
+            assert_eq!(note.fingering().unwrap().string().get(), 1);
+        }
+    }
+}
+
+#[test]
+fn interchange_locates_a_label_on_the_second_declared_part() {
+    let source = guitar_xml();
+    let part_start = source.find(r#"<part id="guitar">"#).unwrap();
+    let part_end = source.find("</part>").unwrap() + "</part>".len();
+    let second = source[part_start..part_end].replace(r#"id="guitar""#, r#"id="second""#);
+    let source = source
+        .replace(
+            "</part-list>",
+            r#"<score-part id="second"><part-name>Lead Solo</part-name></score-part></part-list>"#,
+        )
+        .replace("</score-partwise>", &format!("{second}</score-partwise>"));
+    let result = xml(&source);
+    let [notice] = result
+        .report
+        .diagnostics
+        .iter()
+        .filter(|issue| issue.code == "partLabel")
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("Expected one label notice: {:?}", result.report);
+    };
+    assert_eq!(
+        notice.location.unwrap(),
+        librecompose_desktop_session::import::Location {
+            part: 2,
+            ..Default::default()
+        },
+    );
+    assert!(!notice.review_only_cause);
+    assert!(!result.report.editable);
+    assert_eq!(result.report.fatal, 0);
+    assert_eq!(result.project.unwrap().describe_notes().count(), 2);
+}
+
+#[test]
+fn interchange_accepts_the_exporters_octave_only_transposition() {
+    let source = guitar_xml();
+    let octave_only = source.replace("<diatonic>0</diatonic>", "");
+    assert!(octave_only.contains(
+        "<transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>"
+    ));
+    let packed = interchange_mxl(&octave_only);
+    for (name, bytes) in [
+        ("explicit.musicxml", source.as_bytes()),
+        ("octave-only.musicxml", octave_only.as_bytes()),
+        ("octave-only.mxl", packed.as_slice()),
+    ] {
+        let result = parse_xml_or_mxl(name, bytes).prepare();
+        assert!(result.report.editable, "{name}: {:?}", result.report);
+        assert_eq!(result.report.losses, 0);
+        let project = result.project.unwrap();
+        let note = project.describe_notes().next().unwrap();
+        let written = note.written().unwrap();
+        assert_eq!(written.step(), Step::E);
+        assert_eq!(written.octave(), 5);
+        assert_eq!(note.midi(), Some(64));
+        let stop = note.fingering().unwrap();
+        assert_eq!((stop.string().get(), stop.fret().get()), (1, 0));
+        let events = project.score().unwrap().parts()[0].staves()[0].voices()[0].events();
+        assert_eq!(events.len(), 4);
+        for (index, event) in events.iter().enumerate() {
+            assert_eq!(event.position().offset().to_string(), index.to_string());
+            assert_eq!(event.length().value().to_string(), "1");
+            assert_eq!(event.notes().len(), usize::from(index == 0));
+        }
+    }
+}
+
+#[test]
+fn interchange_refuses_ambiguous_or_invalid_transposition() {
+    let source = guitar_xml();
+    let original = "<transpose><diatonic>0</diatonic><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>";
+    assert!(source.contains(original));
+    for (fields, code) in [
+        ("<octave-change>-1</octave-change>", "missingXmlField"),
+        (
+            "<chromatic>1</chromatic><octave-change>-1</octave-change>",
+            "ambiguousTransposition",
+        ),
+        (
+            "<diatonic>0</diatonic><diatonic>0</diatonic><chromatic>0</chromatic>",
+            "duplicateXmlField",
+        ),
+        (
+            "<diatonic>unknown</diatonic><chromatic>0</chromatic>",
+            "invalidXmlNumber",
+        ),
+        (
+            "<chromatic>0</chromatic><octave-change>32767</octave-change>",
+            "transpositionRange",
+        ),
+    ] {
+        let result = xml(&source.replace(original, &format!("<transpose>{fields}</transpose>")));
+        assert!(!result.report.editable, "{fields}: {:?}", result.report);
+        assert!(result.project.is_none(), "{fields}");
+        assert_eq!(result.report.diagnostics[0].code, code, "{fields}");
+        assert_eq!(
+            result.report.diagnostics[0].location.unwrap().measure,
+            1,
+            "{fields}"
+        );
+    }
+
+    let wrong_stop = source
+        .replace("<diatonic>0</diatonic>", "")
+        .replace("<string>1</string>", "<string>2</string>");
+    let result = xml(&wrong_stop);
+    assert!(!result.report.editable, "{:?}", result.report);
+    assert!(
+        result
+            .report
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == "fingeringConflict")
+    );
+}
+
+#[test]
+fn interchange_keeps_document_type_and_processing_instruction_refusals() {
+    assert!(xml(guitar_xml()).report.editable);
+    for declaration in [
+        r#"<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">"#,
+        r#"<!DOCTYPE score-partwise [<!ENTITY example "Guitar">]>"#,
+        r#"<?source exercise?>"#,
+    ] {
+        let source = guitar_xml().replace(
+            "<score-partwise",
+            &format!("{declaration}\n<score-partwise"),
+        );
+        let packed = interchange_mxl(&source);
+        for (name, bytes) in [
+            ("exercise.musicxml", source.as_bytes()),
+            ("exercise.mxl", packed.as_slice()),
+        ] {
+            let result = parse_xml_or_mxl(name, bytes).prepare();
+            assert!(!result.report.editable, "{declaration}");
+            assert!(result.project.is_none(), "{declaration}");
+            let [issue] = result.report.diagnostics.as_slice() else {
+                panic!("Unexpected report: {:?}", result.report);
+            };
+            assert_eq!(issue.code, "xmlExternalContent", "{declaration}");
+        }
+    }
+}
+
+#[test]
+fn explicit_minor_in_musicxml_and_mxl_discloses_the_mode_but_keeps_written_music() {
+    let source = guitar_xml();
+    for (mode, losses) in [
+        ("<mode>major</mode>", 0),
+        ("<mode>minor</mode>", 1),
+        ("", 0),
+    ] {
+        let score = source.replace("<mode>major</mode>", mode);
+        let packed = interchange_mxl(&score);
+        for (name, data) in [
+            ("exercise.musicxml", score.as_bytes()),
+            ("exercise.mxl", packed.as_slice()),
+        ] {
+            let result = parse_xml_or_mxl(name, data).prepare();
+            assert!(result.report.editable, "{name} {mode}: {:?}", result.report);
+            assert_eq!(result.report.fatal, 0);
+            assert_eq!(result.report.losses, losses);
+            if losses == 1 {
+                let [notice] = result.report.diagnostics.as_slice() else {
+                    panic!("Expected one disclosure: {:?}", result.report);
+                };
+                assert_eq!(notice.code, "keyMode");
+                assert!(!notice.review_only_cause);
+                let at = notice.location.unwrap();
+                assert_eq!((at.part, at.measure), (1, 1));
+                assert!(notice.message.contains("minor"));
+                assert!(notice.message.contains("omitted"));
+            }
+            let project = result.project.unwrap();
+            let staff = &project.score().unwrap().parts()[0].staves()[0];
+            let measure = project.timeline().measures()[0].id();
+            assert_eq!(
+                project
+                    .written_key_at(staff.id(), measure)
+                    .unwrap()
+                    .fifths(),
+                1
+            );
+            let note = project.describe_notes().next().unwrap();
+            let written = note.written().unwrap();
+            assert_eq!((written.step(), written.octave()), (Step::E, 5));
+            assert_eq!(note.midi(), Some(64));
+            let stop = note.fingering().unwrap();
+            assert_eq!((stop.string().get(), stop.fret().get()), (1, 0));
+            let events = staff.voices()[0].events();
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|event| event.notes().len())
+                    .collect::<Vec<_>>(),
+                [1, 0, 0, 0]
+            );
+            assert!(
+                events
+                    .iter()
+                    .all(|event| event.length().value().to_string() == "1")
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_minor_does_not_hide_an_independent_musicxml_review_cause() {
+    let source = guitar_xml().replace("<mode>major</mode>", "<mode>minor</mode>");
+    let rests =
+        "<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>".repeat(4);
+    let measure = format!(
+        "<measure number=\"2\"><attributes><key><fifths>-2</fifths><mode>dorian</mode></key></attributes>{rests}</measure>"
+    );
+    let source = source.replace("</part>", &format!("{measure}</part>"));
+    let result = xml(&source);
+    assert!(!result.report.editable);
+    assert_eq!(result.report.fatal, 0, "{:?}", result.report);
+    let [cause, notice] = result.report.diagnostics.as_slice() else {
+        panic!("Expected two mode diagnostics: {:?}", result.report);
+    };
+    assert_eq!(cause.code, "keyMode");
+    assert!(cause.review_only_cause);
+    assert!(cause.message.contains("dorian"));
+    assert_eq!(cause.location.unwrap().measure, 2);
+    assert_eq!(notice.code, "keyMode");
+    assert!(!notice.review_only_cause);
+    assert!(notice.message.contains("minor"));
+    assert_eq!(notice.location.unwrap().measure, 1);
+    let project = result.project.unwrap();
+    let staff = &project.score().unwrap().parts()[0].staves()[0];
+    assert_eq!(
+        project
+            .timeline()
+            .measures()
+            .iter()
+            .map(|measure| {
+                project
+                    .written_key_at(staff.id(), measure.id())
+                    .unwrap()
+                    .fifths()
+            })
+            .collect::<Vec<_>>(),
+        [1, -2]
+    );
+}
+
+#[test]
+fn explicit_minor_still_blocks_a_direct_gp_projection_parse() {
+    use librecompose_desktop_session::import::{Source, parse_musicxml};
+
+    let xml = guitar_xml().replace("<mode>major</mode>", "<mode>minor</mode>");
+    let source = Source::new(SourceFormat::Gp7, "projection.gp", xml.as_bytes());
+    let result = parse_musicxml(source, xml.as_bytes()).prepare();
+    assert!(!result.report.editable);
+    let issue = &result.report.diagnostics[0];
+    assert_eq!(issue.code, "keyMode");
+    assert!(issue.review_only_cause);
+}

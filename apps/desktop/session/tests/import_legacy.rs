@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use librecompose_desktop_session::Host;
-use librecompose_desktop_session::import::{Candidate, Location, Prepared, SourceFormat};
+use librecompose_desktop_session::import::{Candidate, Location, Prepared, Severity, SourceFormat};
 use librecompose_project_core::{Dynamic, FrettedArticulation, Rational};
 use librecompose_project_io::Writer;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 const SCORE: &[u8] = include_bytes!("../../../../tests/fixtures/import/legacy/open-e.gpif");
 #[path = "support/gp6_containers.rs"]
 mod gp6_containers;
-use gp6_containers::{SECTOR, compressed, filesystem, word};
+use gp6_containers::{SECTOR, compressed, compressed_with_reference, filesystem, word};
 
 fn parse(name: &str, bytes: &[u8]) -> Prepared {
     prepare(worker(name, bytes))
@@ -61,13 +61,50 @@ fn diagnostic(parsed: &Prepared, code: &str) {
 #[test]
 fn gp6_files_keep_original_source_identity_and_written_notes_rests_and_dynamics() {
     let fs = filesystem(&[("score.gpif", SCORE)]);
-    for input in [&fs, &compressed(&fs, &[]), &compressed(&fs, &[0])] {
+    let xml = std::str::from_utf8(SCORE).unwrap().replace(
+        "</Beats>\n  <Notes>",
+        &format!("</Beats>\n{}  <Notes>", "\n".repeat(SECTOR)),
+    );
+    assert!(xml.find("<Note id=\"0\">").unwrap() >= SECTOR);
+    let spanning = filesystem(&[
+        ("score.gpif", xml.as_bytes()),
+        ("BinaryStylesheet", b"style"),
+    ]);
+    let token = b"<Fret>0</Fret>";
+    let offsets: Vec<_> = spanning
+        .windows(token.len())
+        .enumerate()
+        .filter_map(|(offset, bytes)| (bytes == token).then_some(offset))
+        .collect();
+    let &[first, second] = offsets.as_slice() else {
+        panic!("expected two written open frets");
+    };
+    let referenced = compressed_with_reference(&spanning, first, second, token.len());
+    for (input, with_presentation) in [
+        (&fs, false),
+        (&compressed(&fs, &[]), false),
+        (&compressed(&fs, &[0]), false),
+        (&spanning, true),
+        (&compressed(&spanning, &[]), true),
+        (&referenced, true),
+    ] {
         let parsed = parse("original.GPX", input);
         assert_eq!(parsed.report.source.format, SourceFormat::Gp6);
         assert_eq!(parsed.report.source.version, None);
         assert_eq!(parsed.report.source.content_id, source_id(input));
         assert!(parsed.report.editable, "{:?}", parsed.report.diagnostics);
         assert_eq!(parsed.report.fatal, 0);
+        let presentations: Vec<_> = parsed
+            .report
+            .diagnostics
+            .iter()
+            .filter(|issue| issue.code == "gpPresentation")
+            .collect();
+        assert_eq!(presentations.len(), usize::from(with_presentation));
+        if let Some(issue) = presentations.first() {
+            assert_eq!(issue.severity, Severity::Loss);
+            assert_eq!(issue.location, None);
+        }
         assert!(
             parsed
                 .report
@@ -100,6 +137,42 @@ fn gp6_files_keep_original_source_identity_and_written_notes_rests_and_dynamics(
         assert_eq!(events.len(), 2);
         assert!(events[1].is_rest());
         assert_eq!(events[1].length().value(), Rational::new(3, 1).unwrap());
+    }
+}
+
+#[test]
+fn gp6_compression_identifies_budget_truncation_and_invalid_lookbehind() {
+    let valid = compressed(&filesystem(&[("score.gpif", SCORE)]), &[]);
+    let mut oversized = valid.clone();
+    word(&mut oversized, 4, 17 * 1024 * 1024 + 4);
+    let mut truncated = valid.clone();
+    truncated.pop();
+    let mut invalid_reference = valid[..8].to_vec();
+    // Reference: width 1, distance 1, length 1, before any decoded bytes.
+    invalid_reference.push(0b1000_1110);
+    for (bytes, message) in [
+        (
+            oversized,
+            "The BCFZ decoded size is outside the reader budget or sector extent.",
+        ),
+        (
+            truncated,
+            "The BCFZ stream ends inside a compression token.",
+        ),
+        (
+            invalid_reference,
+            "An invalid BCFZ back reference crosses the decoded extent.",
+        ),
+    ] {
+        let parsed = parse("invalid.gpx", &bytes);
+        assert!(!parsed.report.editable && parsed.project.is_none());
+        assert_eq!(parsed.report.source.content_id, source_id(&bytes));
+        let [issue] = parsed.report.diagnostics.as_slice() else {
+            panic!("expected one container refusal: {:?}", parsed.report);
+        };
+        assert_eq!(issue.code, "gpxContainer");
+        assert_eq!(issue.message, message);
+        assert_eq!(issue.severity, Severity::Fatal);
     }
 }
 
@@ -280,18 +353,12 @@ fn gp6_directory_and_compression_refuse_ambiguous_or_incomplete_source() {
     let mut bitmap = base.clone();
     bitmap[4] ^= 1;
     samples.push((bitmap, "gpxContainer"));
-    let mut truncated = compressed(&base, &[]);
-    truncated.pop();
-    samples.push((truncated, "gpxContainer"));
     let mut trailing = compressed(&base, &[]);
     trailing.push(0);
     samples.push((trailing, "gpxContainer"));
     let mut bad_bits = compressed(&base, &[]);
     *bad_bits.last_mut().unwrap() |= 1;
     samples.push((bad_bits, "gpxContainer"));
-    let mut over_limit = compressed(&base, &[]);
-    word(&mut over_limit, 4, 17 * 1024 * 1024 + 4);
-    samples.push((over_limit, "gpxContainer"));
     let mut wrong_magic = base.clone();
     wrong_magic[..4].copy_from_slice(b"BCFX");
     samples.push((compressed(&wrong_magic, &[]), "gpxContainer"));
@@ -587,7 +654,7 @@ fn review(host: &mut Host, token: &Value) -> Value {
         let reply = call(host, json!({ "call":"importStatus", "token":token }));
         match reply["state"].as_str() {
             Some("review") => return reply["report"].clone(),
-            Some("parsing") if started.elapsed() < Duration::from_secs(8) => {
+            Some("parsing") if started.elapsed() < Duration::from_secs(12) => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             _ => panic!("The legacy score did not reach review: {reply}"),

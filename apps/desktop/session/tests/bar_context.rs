@@ -742,6 +742,165 @@ mod managed {
     }
 
     #[test]
+    fn a_full_staff_refuses_new_keys_and_clefs_but_allows_replacements() {
+        let library = Library::new("sign-quotas");
+        let marked = 4_096;
+        let unmarked = marked + 1;
+        let measure = |number| MeasureId::new(number as u128).unwrap();
+        let timeline = Timeline::new((1..=unmarked).map(|number| {
+            Measure::with_time_signature(measure(number), TimeSignature::COMMON_TIME)
+        }))
+        .unwrap();
+        let voice = Voice::new(VoiceNumber::new(1).unwrap(), []).unwrap();
+        let staff = Staff::new(StaffId::new(41).unwrap(), [voice])
+            .unwrap()
+            .with_clefs((1..=marked).map(|number| {
+                let clef = if number % 2 == 0 {
+                    Clef::Bass
+                } else {
+                    Clef::Alto
+                };
+                ClefChange::new(
+                    MeasurePosition::new(measure(number), LocalOffset::ZERO),
+                    clef,
+                )
+            }))
+            .unwrap()
+            .with_key_changes((1..=marked).map(|number| {
+                KeyChange::new(
+                    measure(number),
+                    KeySignature::new(if number % 2 == 0 { 1 } else { -1 }).unwrap(),
+                )
+            }))
+            .unwrap();
+        library.seed(timeline, staff);
+        let mut host = library.host(1);
+        let page = open_managed(&mut host, &json!("1"));
+        let page = read(&mut host, &page, &window(marked, 2));
+        let request = |page: &Json, number| {
+            let mut request = window(marked, 2);
+            request["staff"] = page["staff"].clone();
+            request["caret"] = json!({"measure":head(page,number)["measure"],"onset":"0"});
+            request
+        };
+        let unmarked_request = request(&page, unmarked);
+        let page = read(&mut host, &page, &unmarked_request);
+        for field in ["clefEdit", "keyEdit"] {
+            assert_eq!(bar(&page, marked, 0, 0)[field], true);
+            assert!(bar(&page, unmarked, 0, 0).get(field).is_none());
+        }
+        assert_eq!(page["project"]["dirty"], false);
+        let marked_request = request(&page, marked);
+        let replacement = change(&page, 1, set_key(&page, marked, 2), &marked_request);
+        let accepted = ok(&mut host, &replacement);
+        assert_eq!(accepted["reply"]["result"], "done");
+        assert_eq!(accepted["reply"]["change"]["kind"], "edited");
+        assert_eq!(accepted["page"]["lastOperation"], format!("{:032x}", 1));
+        assert_eq!(bar(&accepted["page"], marked, 0, 0)["writtenKey"], 2);
+        assert_eq!(accepted["page"]["project"]["dirty"], true);
+        assert_eq!(accepted["page"]["canUndo"], true);
+        let page = read(&mut host, &accepted["page"], &unmarked_request);
+        for (request_edit, reason, message) in [
+            (
+                set_clef(&page, unmarked, "tenor"),
+                "staffClefLimit",
+                "This staff has reached its limit for written clefs.",
+            ),
+            (
+                set_key(&page, unmarked, -2),
+                "staffWrittenKeyLimit",
+                "This staff has reached its limit for written key changes.",
+            ),
+            (
+                set_clef(&page, unmarked, "percussion"),
+                "invalidClef",
+                "Choose one of the six pitched clefs.",
+            ),
+        ] {
+            let refused = ok(
+                &mut host,
+                &change(&page, 2, request_edit, &unmarked_request),
+            );
+            assert_eq!(refused["reply"]["result"], "refused");
+            assert_eq!(
+                refused["reply"]["refusal"],
+                json!({"reason":reason,"message":message,"choices":[]})
+            );
+            assert_eq!(refused["page"], page);
+            assert_eq!(read(&mut host, &page, &unmarked_request), page);
+        }
+        let mut unknown = replacement.clone();
+        unknown["intent"]["operation"] = json!(format!("{:032x}", 70));
+        assert_eq!(ok(&mut host, &unknown)["reply"]["result"], "stale");
+        let replayed = ok(&mut host, &replacement);
+        assert_eq!(replayed["reply"], accepted["reply"]);
+        assert_eq!(replayed["page"], accepted["page"]);
+        assert_eq!(read(&mut host, &page, &unmarked_request), page);
+
+        let undone = done(
+            &mut host,
+            &submit(&replayed["page"], 90, json!({"do":"undo"}), &marked_request),
+        );
+        assert_eq!(bar(&undone, marked, 0, 0)["writtenKey"], 1);
+        assert_eq!(undone["canUndo"], false);
+        assert_eq!(undone["canRedo"], true);
+        let redone = done(
+            &mut host,
+            &submit(&undone, 91, json!({"do":"redo"}), &marked_request),
+        );
+        assert_eq!(redone["score"]["parts"], accepted["page"]["score"]["parts"]);
+        assert_eq!(redone["canUndo"], true);
+        assert_eq!(redone["canRedo"], false);
+        let page = done(
+            &mut host,
+            &change(
+                &redone,
+                2,
+                set_clef(&redone, marked, "tenor"),
+                &marked_request,
+            ),
+        );
+        assert_eq!(bar(&page, marked, 0, 0)["clef"], "tenor");
+        assert_eq!(bar(&page, marked, 0, 0)["writtenKey"], 2);
+        for field in ["clefEdit", "keyEdit"] {
+            assert!(bar(&page, unmarked, 0, 0).get(field).is_none());
+        }
+        let page = done(
+            &mut host,
+            &change(&page, 3, edit(&page, marked, "removeClef"), &marked_request),
+        );
+        let page = done(
+            &mut host,
+            &change(
+                &page,
+                4,
+                edit(&page, marked, "removeWrittenKey"),
+                &marked_request,
+            ),
+        );
+        for field in ["clefEdit", "keyEdit"] {
+            assert_eq!(bar(&page, unmarked, 0, 0)[field], true);
+        }
+        let page = done(
+            &mut host,
+            &change(
+                &page,
+                5,
+                set_clef(&page, unmarked, "bass"),
+                &unmarked_request,
+            ),
+        );
+        let page = done(
+            &mut host,
+            &change(&page, 6, set_key(&page, unmarked, 1), &unmarked_request),
+        );
+        assert_eq!(bar(&page, marked, 0, 0)["clef"], "alto");
+        assert_eq!(bar(&page, marked, 0, 0)["writtenKey"], -1);
+        assert_eq!(bar(&page, unmarked, 0, 0)["clef"], "bass");
+        assert_eq!(bar(&page, unmarked, 0, 0)["writtenKey"], 1);
+    }
+
+    #[test]
     fn first_save_durable_changes_reopen_and_report_conflict_for_a_reused_operation() {
         let library = Library::new("receipt");
         let mut host = library.host(1);

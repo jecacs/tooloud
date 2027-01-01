@@ -10,6 +10,7 @@ use librecompose_project_core::{FrettedVibrato, TransitionKind};
 use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 
+use super::tests::{fixture_gp_response, real_gp_response};
 use super::*;
 use crate::import::{CANDIDATE_LIMIT, DETAIL_LIMIT, Location, Severity};
 
@@ -28,18 +29,8 @@ const EVENTS: &str = "/score/parts/0/staves/0/voices/1";
 
 type Edit = (&'static str, fn(&mut Value));
 
-fn response_bytes(source: &SourceUpload) -> Vec<u8> {
-    linux::parse(
-        &worker_path(),
-        source,
-        &AtomicBool::new(false),
-        Duration::from_secs(10),
-    )
-    .unwrap()
-}
-
-fn response(source: &SourceUpload) -> Value {
-    serde_json::from_slice(&response_bytes(source)).unwrap()
+fn response(source: &SourceUpload, receive: fn(&SourceUpload) -> Vec<u8>) -> Value {
+    serde_json::from_slice(&receive(source)).unwrap()
 }
 
 fn decode_for(wire: &Value, bytes: &[u8], name: &str) -> Completion {
@@ -53,7 +44,7 @@ fn host_requires_named_fields_in_every_transition_proof_record() {
         name: "sibling-shift.gp".to_owned(),
         bytes: SHIFT.to_vec(),
     };
-    let received = response(&source);
+    let received = response(&source, fixture_gp_response);
     let decode = |wire: &Value| decode_for(wire, &source.bytes, &source.name);
     assert!(decode(&received).unwrap().report.editable);
 
@@ -131,7 +122,7 @@ fn host_rejects_altered_real_worker_transition_proof_and_prepared_data() {
         name: "sibling-shift.gp".to_owned(),
         bytes: SHIFT.to_vec(),
     };
-    let received = response(&source);
+    let received = response(&source, real_gp_response);
     let decode = |wire: &Value| decode_for(wire, &source.bytes, &source.name);
     let valid = decode(&received).unwrap();
     assert!(valid.report.editable, "{:?}", valid.report);
@@ -260,10 +251,13 @@ fn host_rejects_altered_real_worker_transition_proof_and_prepared_data() {
     misplaced["score"]["written_transitions"] = detached;
     assert_eq!(decode(&misplaced).unwrap_err().reason, "importResponse");
 
-    let clean = response(&SourceUpload {
-        name: source.name.clone(),
-        bytes: CLEAN.to_vec(),
-    });
+    let clean = response(
+        &SourceUpload {
+            name: source.name.clone(),
+            bytes: CLEAN.to_vec(),
+        },
+        real_gp_response,
+    );
     let mut injected = clean.clone();
     injected["score"]["gp_transitions"] = received["score"]["gp_transitions"].clone();
     assert!(
@@ -286,7 +280,7 @@ fn host_binds_the_transition_report_and_proof_to_the_upload_and_zip_carrier() {
         name: "sibling-shift.gp".to_owned(),
         bytes: SHIFT.to_vec(),
     };
-    let received = response(&source);
+    let received = response(&source, fixture_gp_response);
     for (name, bytes) in [("changed.gp", SHIFT), (source.name.as_str(), CLEAN)] {
         assert_eq!(
             decode_for(&received, bytes, name).unwrap_err().reason,
@@ -381,8 +375,12 @@ fn occurrence(measure: u16, element: u32) -> Location {
     }
 }
 
-fn combined_control(source: &SourceUpload, program: u8) -> Value {
-    let bytes = response_bytes(source);
+fn combined_control(
+    source: &SourceUpload,
+    program: u8,
+    receive: fn(&SourceUpload) -> Vec<u8>,
+) -> Value {
+    let bytes = receive(source);
     let received: Value = serde_json::from_slice(&bytes).unwrap();
     for proof in [TRANSITION_PROOF, VIBRATO_PROOF] {
         assert_eq!(
@@ -629,7 +627,7 @@ fn host_reconstructs_the_combination_and_checks_both_real_acoustic_programs() {
         (combined_upload(), 24, 25),
         (combined_program_25(false), 25, 24),
     ] {
-        let received = combined_control(&source, program);
+        let received = combined_control(&source, program, real_gp_response);
         for (proof, reason) in [
             (TRANSITION_PROOF, TRANSITION_ERROR),
             (VIBRATO_PROOF, VIBRATO_ERROR),
@@ -667,7 +665,7 @@ fn host_reconstructs_the_combination_and_checks_both_real_acoustic_programs() {
 #[test]
 fn host_checks_layout_disclosures_in_a_real_combined_response() {
     let source = combined_program_25(true);
-    let received = combined_control(&source, 25);
+    let received = combined_control(&source, 25, real_gp_response);
     let decode = |wire: &Value| decode_for(wire, &source.bytes, &source.name);
     let rows = received["report"]["diagnostics"].as_array().unwrap();
     assert_eq!(
@@ -717,7 +715,7 @@ fn host_checks_layout_disclosures_in_a_real_combined_response() {
 #[test]
 fn host_rejects_incomplete_combined_evidence_at_the_first_failing_boundary() {
     let source = combined_upload();
-    let received = combined_control(&source, 24);
+    let received = combined_control(&source, 24, fixture_gp_response);
     for (proof, claim, reason) in [
         (TRANSITION_PROOF, CLAIMS[0], TRANSITION_ERROR),
         (VIBRATO_PROOF, CLAIMS[1], VIBRATO_ERROR),
@@ -795,7 +793,7 @@ fn host_rejects_incomplete_combined_evidence_at_the_first_failing_boundary() {
 #[test]
 fn host_rejects_coherent_but_invalid_combined_endpoints_and_late_proof_failures() {
     let source = combined_upload();
-    let received = combined_control(&source, 24);
+    let received = combined_control(&source, 24, fixture_gp_response);
     let edits: [Edit; 5] = [
         ("destination in missing bar", |edge| {
             edge["to"]["measure"] = json!(3)
@@ -894,7 +892,7 @@ fn host_rejects_coherent_but_invalid_combined_endpoints_and_late_proof_failures(
 #[test]
 fn host_withholds_both_techniques_for_early_notices_and_invalid_or_failed_envelopes() {
     let source = combined_upload();
-    let received = combined_control(&source, 24);
+    let received = combined_control(&source, 24, fixture_gp_response);
     for preview in PREVIEWS {
         let mut diagnostic = received.clone();
         add_diagnostic(&mut diagnostic, "loss", preview, None);

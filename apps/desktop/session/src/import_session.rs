@@ -537,6 +537,9 @@ fn wrong_stage(message: &'static str) -> CallError {
     CallError::new("badImportStage", message)
 }
 
+#[cfg(all(test, unix))]
+mod snapshot_limits;
+
 #[cfg(test)]
 mod tests {
     use super::*;

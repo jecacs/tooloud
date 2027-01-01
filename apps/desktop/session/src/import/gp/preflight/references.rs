@@ -282,7 +282,10 @@ impl<'a> Reachability<'a> {
             let first = voices.next().filter(|id| *id != "-1");
             let Some(voice_id) = first else {
                 if pairing == Pairing::Required {
-                    return Err(super::super::pair::ineligible());
+                    return Err(missing_first_voice().at(Location {
+                        voice: 1,
+                        ..location
+                    }));
                 }
                 if allow_blank && plain_blank_bar(node)? {
                     // The pinned reader emits one placeholder beat for this bar.
@@ -296,16 +299,34 @@ impl<'a> Reachability<'a> {
                 return Err(missing_first_voice());
             };
             let second_id = voices.next().filter(|id| *id != "-1");
+            let remaining_slots = voices.clone();
             let slot_shape = if second_id.is_some() {
                 pairing != Pairing::Single && voices.eq(["-1", "-1"])
             } else {
                 pairing != Pairing::Required && voices.all(|id| id == "-1")
             };
             if !slot_shape {
-                return Err(if pairing == Pairing::Required {
-                    super::super::pair::ineligible()
-                } else {
-                    additional_voice()
+                let extra_slot = remaining_slots.into_iter().position(|id| id != "-1");
+                return Err(match (pairing, second_id, extra_slot) {
+                    (Pairing::Required, _, Some(slot))
+                    | (Pairing::Eligible, Some(_), Some(slot)) => problem(
+                        "gpVoice",
+                        "Paired GP guitars use voice slots 1 and 2. The staff bar has an additional voice.",
+                    )
+                    .at(Location {
+                        voice: u8::try_from(slot + 3).unwrap_or_default(),
+                        ..location
+                    }),
+                    (Pairing::Required, None, None) => problem(
+                        "gpVoice",
+                        "The second voice of a paired GP guitar needs written notes or rests in every bar.",
+                    )
+                    .at(Location { voice: 2, ..location }),
+                    (Pairing::Required | Pairing::Eligible, Some(_), None) => problem(
+                        "gpVoice",
+                        "A paired GP staff bar needs two occupied slots followed by two empty slots.",
+                    ),
+                    _ => additional_voice(),
                 });
             }
             let paired = second_id.is_some();
@@ -427,7 +448,11 @@ impl<'a> Reachability<'a> {
                 return Ok(voice);
             }
             if paired {
-                return Err(super::super::pair::ineligible());
+                return Err(problem(
+                    "gpVoice",
+                    "A paired GP voice needs written notes or rests in every bar.",
+                )
+                .at(voice_location));
             }
             return Err(locate(problem(
                 "gpEmptyBeat",

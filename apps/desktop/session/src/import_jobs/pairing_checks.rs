@@ -5,7 +5,8 @@ use librecompose_playback_plan::{PartRoute, Route, ScorePlan, Slot};
 use librecompose_project_core::{SampleRate, SessionId};
 use serde_json::{Value, json};
 
-use super::{SourceUpload, decode, decode_upload, linux, worker_path};
+use super::tests::{fixture_gp_response, real_gp_response};
+use super::{SourceUpload, decode, decode_upload, worker_path};
 use crate::import::{CANDIDATE_LIMIT, Location, Source, SourceFormat};
 use crate::protocol::Value as WrittenValue;
 
@@ -15,8 +16,6 @@ mod fixture;
 /// Traces every tone of the received exercise from its source to its sound.
 /// The given number of dotted eighths in voice 2 are written rests instead.
 fn traced_response(name: &str, bytes: &[u8], content_id: &str, rests: usize) -> (Vec<u8>, Source) {
-    use std::sync::atomic::AtomicBool;
-
     let tones = 26 - rests;
     let upload = SourceUpload {
         name: name.into(),
@@ -24,13 +23,7 @@ fn traced_response(name: &str, bytes: &[u8], content_id: &str, rests: usize) -> 
     };
     let expected = Source::new(SourceFormat::MusicXml, &upload.name, &upload.bytes);
     assert_eq!(expected.content_id, content_id);
-    let response = linux::parse(
-        &worker_path(),
-        &upload,
-        &AtomicBool::new(false),
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let response = real_gp_response(&upload);
     assert!(response.len() < CANDIDATE_LIMIT);
     let valid = decode(&response, &expected).unwrap();
     let replay = decode(&response, &expected).unwrap();
@@ -213,39 +206,48 @@ fn sounding_response() -> (Value, Source) {
 #[test]
 fn guarded_pair_wire_and_contributors() {
     let (envelope, expected) = sounding_response();
-    for label in [
-        "crossVoiceScope",
-        "deduplicatedScope",
-        "alteredDynamic",
-        "swappedChild",
-        "wrongAssociation",
-        "wrongParent",
-        "changedPitch",
-        "spellingOnly",
-        "changedLength",
-        "changedPosition",
-        "missingLane",
-        "wrongLane",
-        "extraLane",
-        "proofOccurrence",
-        "proofDigest",
-        "claim",
-        "duplicateClaim",
-        "qualification",
-        "unqualified",
-        "version",
-        "tempo",
-        "grid",
-        "singleVoiceClaim",
-        "uploadDigest",
-        "orderedPartClaim",
-        "programOutsideProfile",
-        "coordinatedUnison",
-        "coordinatedInvalidKey",
-        "coordinatedZeroTempo",
-        "coordinatedStringConflict",
-        "coordinatedTuplet",
-        "coordinatedFractionalTicks",
+    let at = |voice, element| {
+        Some(Location {
+            part: 1,
+            staff: 1,
+            measure: 1,
+            voice,
+            element,
+        })
+    };
+    for (label, position) in [
+        ("crossVoiceScope", None),
+        ("deduplicatedScope", None),
+        ("alteredDynamic", None),
+        ("swappedChild", at(1, 1)),
+        ("wrongAssociation", at(2, 1)),
+        ("wrongParent", at(2, 1)),
+        ("changedPitch", at(1, 2)),
+        ("spellingOnly", at(1, 2)),
+        ("changedLength", at(2, 2)),
+        ("changedPosition", at(2, 2)),
+        ("missingLane", None),
+        ("wrongLane", None),
+        ("extraLane", None),
+        ("proofOccurrence", at(0, 0)),
+        ("proofDigest", None),
+        ("claim", None),
+        ("duplicateClaim", None),
+        ("qualification", None),
+        ("unqualified", None),
+        ("version", None),
+        ("tempo", None),
+        ("grid", None),
+        ("singleVoiceClaim", None),
+        ("uploadDigest", None),
+        ("orderedPartClaim", None),
+        ("programOutsideProfile", None),
+        ("coordinatedUnison", at(0, 0)),
+        ("coordinatedInvalidKey", at(0, 0)),
+        ("coordinatedZeroTempo", None),
+        ("coordinatedStringConflict", at(0, 0)),
+        ("coordinatedTuplet", at(0, 0)),
+        ("coordinatedFractionalTicks", at(0, 0)),
     ] {
         let mut mutated = envelope.clone();
         let staff = &mut mutated["score"]["parts"][0]["staves"][0];
@@ -384,7 +386,11 @@ fn guarded_pair_wire_and_contributors() {
             let refused = decode(&serde_json::to_vec(&mutated).unwrap(), &expected);
             assert_eq!(refused.unwrap_err().reason, "importResponse");
         } else {
-            refused_proof(&mutated, &expected, label);
+            assert_eq!(
+                refused_proof(&mutated, &expected, label),
+                position,
+                "{label}"
+            );
         }
     }
 }
@@ -650,19 +656,11 @@ fn a_written_rest_and_its_proof_must_agree_on_every_fact() {
 }
 
 fn received(xml: &str) -> (Value, Source) {
-    use std::sync::atomic::AtomicBool;
-
     let upload = SourceUpload {
         name: "rests.gp".to_owned(),
         bytes: fixture::archive(xml),
     };
-    let response = linux::parse(
-        &worker_path(),
-        &upload,
-        &AtomicBool::new(false),
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let response = fixture_gp_response(&upload);
     (
         serde_json::from_slice(&response).unwrap(),
         Source::new(SourceFormat::MusicXml, &upload.name, &upload.bytes),
@@ -970,20 +968,12 @@ fn the_host_counts_written_rests_toward_both_limits() {
 
 #[test]
 fn a_consistent_overlong_pair_is_refused_before_project_construction() {
-    use std::sync::atomic::AtomicBool;
-
     let upload = SourceUpload {
         name: "whole-notes.gp".to_owned(),
         bytes: fixture::archive(&fixture::regular_source(2, 8, 1, 8, "Whole")),
     };
     let expected = Source::new(SourceFormat::MusicXml, &upload.name, &upload.bytes);
-    let response = linux::parse(
-        &worker_path(),
-        &upload,
-        &AtomicBool::new(false),
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let response = fixture_gp_response(&upload);
     let valid = decode(&response, &expected).unwrap();
     assert!(valid.report.editable && valid.project.is_some());
     let mut wide: Value = serde_json::from_slice(&response).unwrap();
@@ -1114,19 +1104,18 @@ const MIXED: &[u8] = include_bytes!("../../../../../tests/fixtures/import/ensemb
 const MIXED_GP7: &[u8] =
     include_bytes!("../../../../../tests/fixtures/import/ensemble/mixed-gp7.gp");
 
-fn mixed_response(name: &str, bytes: &[u8], voices: [usize; 2]) -> (Value, Source) {
+fn mixed_response(
+    name: &str,
+    bytes: &[u8],
+    voices: [usize; 2],
+    receive: fn(&SourceUpload) -> Vec<u8>,
+) -> (Value, Source) {
     let upload = SourceUpload {
         name: name.into(),
         bytes: bytes.to_vec(),
     };
     let expected = Source::new(SourceFormat::MusicXml, name, bytes);
-    let response = linux::parse(
-        &worker_path(),
-        &upload,
-        &std::sync::atomic::AtomicBool::new(false),
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let response = receive(&upload);
     let prepared = decode_upload(&response, &expected, Some(bytes)).unwrap();
     assert!(
         prepared.report.editable,
@@ -1172,7 +1161,7 @@ fn mixed_proof_upload_checks_the_new_shapes_and_the_supplied_zip() {
         ("mixed.gp", MIXED, "8.0.0"),
         ("mixed-gp7.gp", MIXED_GP7, "7.2"),
     ] {
-        let (mut original, expected) = mixed_response(name, bytes, [1, 2]);
+        let (mut original, expected) = mixed_response(name, bytes, [1, 2], real_gp_response);
         assert_eq!(original["schema"], 5);
         let proof = mixed_proof(&mut original);
         assert_eq!(proof["version"], version);
@@ -1280,7 +1269,7 @@ fn mixed_proof_upload_checks_the_new_shapes_and_the_supplied_zip() {
 
 #[test]
 fn mixed_proof_covers_every_ordered_part_and_event() {
-    let (mut original, expected) = mixed_response("mixed.gp", MIXED, [1, 2]);
+    let (mut original, expected) = mixed_response("mixed.gp", MIXED, [1, 2], fixture_gp_response);
     let staff = &mut original["score"]["parts"][0]["staves"][0];
     for mark in staff["dynamics"].as_array_mut().unwrap() {
         mark[3] = json!("P");
@@ -1505,7 +1494,7 @@ fn mixed_proof_covers_every_ordered_part_and_event() {
 
 #[test]
 fn mixed_part_order_is_checked_even_for_two_single_voice_siblings() {
-    let (mut original, expected) = mixed_response("mixed.gp", MIXED, [1, 2]);
+    let (mut original, expected) = mixed_response("mixed.gp", MIXED, [1, 2], fixture_gp_response);
     let mut third = original["score"]["parts"][0].clone();
     let lane = third["staves"][0]["voices"]["1"].as_array_mut().unwrap();
     for event in lane.iter_mut() {
@@ -1692,7 +1681,7 @@ fn dense_response_with_chords(template: &Value, plan: &[Vec<[usize; 2]>], chords
 
 #[test]
 fn mixed_proof_checks_independent_staff_and_score_budgets() {
-    let (template, expected) = mixed_response("mixed.gp", MIXED, [1, 2]);
+    let (template, expected) = mixed_response("mixed.gp", MIXED, [1, 2], fixture_gp_response);
     let mut plan = vec![vec![[128, 0]; 129], vec![[1, 1]; 129]];
     plan[0][127] = [127, 0];
     plan[0][128] = [1, 0];
@@ -1783,7 +1772,8 @@ fn a_structurally_valid_two_lane_proof_cannot_omit_a_sibling() {
         .replace("<Bars>0 1</Bars>", "<Bars>1 0</Bars>")
         .replace("<Bars>2 3</Bars>", "<Bars>3 2</Bars>");
     let actual = fixture::archive(&gpif);
-    let (mut wire, expected) = mixed_response("pair-then-solo.gp", &actual, [2, 1]);
+    let (mut wire, expected) =
+        mixed_response("pair-then-solo.gp", &actual, [2, 1], fixture_gp_response);
     mixed_proof(&mut wire)
         .as_object_mut()
         .unwrap()
@@ -1807,7 +1797,7 @@ fn a_structurally_valid_two_lane_proof_cannot_omit_a_sibling() {
 
 #[test]
 fn mixed_proof_locates_key_mismatches_on_the_affected_staff_and_measure() {
-    let (mut original, expected) = mixed_response("mixed.gp", MIXED, [1, 2]);
+    let (mut original, expected) = mixed_response("mixed.gp", MIXED, [1, 2], fixture_gp_response);
     original["score"]["parts"][0]["staves"][0]["keys"][1][1] = json!(1);
     original["score"]["parts"][1]["staves"][0]["keys"][1][1] = json!(1);
     mixed_proof(&mut original)["bars"][1]["key"] = json!(1);
@@ -1869,13 +1859,7 @@ fn chord_response() -> (Value, Source) {
         bytes: CHORDS.to_vec(),
     };
     let expected = Source::new(SourceFormat::MusicXml, &upload.name, CHORDS);
-    let response = linux::parse(
-        &worker_path(),
-        &upload,
-        &std::sync::atomic::AtomicBool::new(false),
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let response = fixture_gp_response(&upload);
     let result = decode_upload(&response, &expected, Some(CHORDS)).unwrap();
     assert!(result.report.editable);
     assert_eq!(result.associations.len(), 46);
@@ -2077,7 +2061,7 @@ fn dense_chord_member(location: &Value) -> (Value, Value) {
 
 #[test]
 fn the_host_counts_exact_and_excess_combined_chord_budgets_below_the_written_cap() {
-    let (template, expected) = mixed_response("mixed.gp", MIXED, [1, 2]);
+    let (template, expected) = mixed_response("mixed.gp", MIXED, [1, 2], fixture_gp_response);
     let mut plan = vec![vec![[4, 0]; 1024]; 7];
     plan[6].fill([4, 1]);
     let mut wire = dense_response_with_chords(&template, &plan, true);

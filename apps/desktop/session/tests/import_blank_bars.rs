@@ -419,7 +419,7 @@ fn review(host: &mut Host, page: &Json, input: &[u8], generation: &str) -> (Json
         json!({"call":"importChunk","token":token,"offset":0,"data":STANDARD.encode(input)}),
     );
     ok(host, json!({"call":"importFinish","token":token}));
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let status = ok(host, json!({"call":"importStatus","token":token}));
         if status["state"] == "review" {

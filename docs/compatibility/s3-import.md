@@ -65,7 +65,13 @@ Every imported voice needs ordinary notes or explicit written rests in every sou
 
 The profile keeps [supported ordinary rhythms](#editable-written-rhythm-on-linux) and [ordinary fretted ties](#editable-ordinary-guitar-ties) in complete linear passages. Ties follow their own voice. Each voice has its own limit of 128 events per bar. Overlapping stops on the same physical string keep the score in review. Headless results can preserve other tunings, capo, pickups and additional tuplet ratios for review. Grace notes, unsupported repeat structures, written tempo and dynamics remain review-only in these formats. See the [GP-family qualification rules](import-modern.md). Musical diagnostics and source associations are derived before opening the document. Source strings, names and messages are plain text.
 
-MusicXML uses separate written and sounding pitches. Tuning lines count from the bottom and guitar fingering strings start from the highest string. Capo is relative to the open tuning and applies once. See [staff tuning](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/staff-tuning/), [capo](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/capo/), [string](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/string/) and [transposition](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/transpose/).
+Use MusicXML 4.0 partwise without a DOCTYPE declaration or processing instructions, including inside MXL. This applies to standard MusicXML DOCTYPE declarations too. Choose declaration-free MusicXML when your exporting application offers it. An XML version and encoding declaration is supported.
+
+A plain minor mode declaration can open for editing when the rest of the score meets the profile above. The review identifies the source key, and the project keeps its signature and written notes. The minor mode label is omitted. Other explicit modes besides major and minor still require review.
+
+The import review reports an omitted authored part name or abbreviation. The editor uses its own part labels. The ordinary `Guitar` placeholder does not add a notice.
+
+MusicXML uses separate written and sounding pitches. An octave-only transposition may omit diatonic steps when its chromatic offset is zero. A nonzero chromatic transposition requires explicit diatonic steps so the spelling stays unambiguous. Tuning lines count from the bottom and guitar fingering strings start from the highest string. Capo is relative to the open tuning and applies once. See [staff tuning](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/staff-tuning/), [capo](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/capo/), [string](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/string/) and [transposition](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/transpose/).
 
 ## Resource and protocol bounds
 

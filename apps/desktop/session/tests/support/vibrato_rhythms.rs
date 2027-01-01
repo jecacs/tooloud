@@ -370,6 +370,9 @@ fn noninteger_ticks_tuplets_and_malformed_dots_do_not_open() {
         ("malformed-dots", malformed, "gpRhythm", at_beat((1, 1, 1))),
         ("quarter-triplets", tuplets, "gpVibrato", at_beat((1, 1, 1))),
     ] {
+        if code == "gpVibrato" {
+            assert_editable_twin(envelope, &format!("{label}-unmarked"), &unmarked(&xml));
+        }
         assert_refusal(envelope, label, &xml, code, location);
     }
 }
@@ -422,6 +425,10 @@ fn full_bars_respect_the_128_event_limit() {
             assert_eq!(voice["cellCount"], 128);
             assert_eq!(voice["hasGap"], false);
         } else {
+            let cause = &report["diagnostics"][0];
+            assert_eq!(cause["code"], "gpVibrato", "{report}");
+            assert_eq!(cause["location"], at_beat((1, 1, 1)), "{report}");
+            assert_eq!(cause["reviewOnlyCause"], true, "{report}");
             assert_closed(&mut host, &before, &token, &report, &name);
         }
     }

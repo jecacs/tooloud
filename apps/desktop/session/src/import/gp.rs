@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
+#[cfg(test)]
+use super::parse_musicxml;
 use super::{
     CANDIDATE_LIMIT, Candidate, Issue, Location, SOURCE_LIMIT, Source, SourceFormat,
     archive::Archive,
@@ -32,7 +34,7 @@ use super::{
         GP_TIE_OCCURRENCES, GP_TRACK_LIMIT, GpBlankSuffix, GpMark, GpMarks, GpQualification,
         GpWrittenOccurrence,
     },
-    parse_musicxml, xml,
+    parse_musicxml_tree, xml,
 };
 
 const MAX_GPIF: usize = 16 * 1024 * 1024;
@@ -66,6 +68,7 @@ type ReadScore = (
     projection::Projection,
     Option<GpQualification>,
     Option<annotations::CheckedText>,
+    xml::MinorModePolicy,
 );
 
 const RECOGNIZED: [&str; 4] = [
@@ -88,8 +91,18 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
     );
     let mut review = Review::default();
     let mut candidate = match load(&mut source, bytes, &mut review) {
-        Ok((mut projection, mut qualification, checked_text)) => {
-            let mut candidate = parse_musicxml(source, projection.xml.as_bytes());
+        Ok((mut projection, mut qualification, checked_text, minor_mode)) => {
+            let tree = xml::read_tree(projection.xml.as_bytes()).map_err(|issue| {
+                if issue.code == "xmlStructureLimit" {
+                    problem(
+                        "gpProjectionLimit",
+                        "The GP score is too large for the internal score representation.",
+                    )
+                } else {
+                    issue
+                }
+            });
+            let mut candidate = parse_musicxml_tree(source, tree, minor_mode);
             let paired = qualification
                 .as_ref()
                 .is_some_and(|proof| proof.paired_voices.is_some());
@@ -429,10 +442,16 @@ fn load(source: &mut Source, bytes: &[u8], review: &mut Review) -> Result<ReadSc
         } else {
             None
         };
+        let minor_mode = if qualification.is_some() {
+            xml::MinorModePolicy::DiscloseFirst
+        } else {
+            xml::MinorModePolicy::RequireReview
+        };
         return Ok((
             projection::score_xml(&[score], None, projection::MarkProjection::Legacy, None)?,
             qualification,
             None,
+            minor_mode,
         ));
     }
     let container = vibrato::Container::identify(bytes);
@@ -587,7 +606,12 @@ fn finish_gpif(
             );
         }
         let (rendered, qualification) = finish_pair(source, inspected, review, canonical)?;
-        return Ok((rendered, qualification, None));
+        return Ok((
+            rendered,
+            qualification,
+            None,
+            xml::MinorModePolicy::RequireReview,
+        ));
     }
     if let Some((annotation, mut qualification)) =
         annotations::qualification(container, source, &inspected, review)
@@ -625,7 +649,12 @@ fn finish_gpif(
         };
         // Only this profile's exact source losses were accounted for.
         review.warnings.append(&mut inspected[0].review.warnings);
-        return Ok((rendered, Some(qualification), checked_text));
+        return Ok((
+            rendered,
+            Some(qualification),
+            checked_text,
+            xml::MinorModePolicy::RequireReview,
+        ));
     }
     if let Some(mut qualification) = pick::qualification(container, source, &inspected, review) {
         let scores = alpha_tab(mode, canonical, Some(pick::EVIDENCE))?;
@@ -653,7 +682,12 @@ fn finish_gpif(
         }
         review.warnings.append(&mut track.review.warnings);
         qualification.written_pick_stroke = Some(proof);
-        return Ok((rendered, Some(qualification), None));
+        return Ok((
+            rendered,
+            Some(qualification),
+            None,
+            xml::MinorModePolicy::RequireReview,
+        ));
     }
     for track in &mut inspected {
         review.losses.append(&mut track.review.losses);
@@ -854,7 +888,20 @@ fn finish_gpif(
     if written_vibrato {
         review.losses.retain(|issue| issue.code != "gpVibrato");
     }
-    Ok((rendered, qualification, None))
+    let minor_mode = if evidence.is_none()
+        && review.losses.is_empty()
+        && inspected.iter().all(|track| !track.has_unchecked_minor_key)
+        && qualification.as_ref().is_some_and(|proof| {
+            proof.marks.is_none()
+                && proof.ties.is_none()
+                && proof.blank_suffix.is_none()
+                && proof.electric_setup.is_none()
+        }) {
+        xml::MinorModePolicy::DiscloseFirst
+    } else {
+        xml::MinorModePolicy::RequireReview
+    };
+    Ok((rendered, qualification, None, minor_mode))
 }
 
 fn blank_suffix(
@@ -921,18 +968,19 @@ fn finish_pair(
         if !review.losses.is_empty() {
             return Err(review.losses.remove(0));
         }
-    } else if !review.losses.is_empty() || !tracks[0].review.losses.is_empty() {
-        return Err(pair::ineligible());
+    } else if !review.losses.is_empty() {
+        return Err(review.losses.remove(0));
+    } else if !tracks[0].review.losses.is_empty() {
+        return Err(tracks[0].review.losses.remove(0));
     }
     let mut attempt = Review::default();
     let qualification = qualify_tracks(source, &tracks, false, &mut attempt);
     if !attempt.losses.is_empty() {
+        let first = attempt.losses.remove(0);
         if mixed {
-            let first = attempt.losses.remove(0);
             review.losses.append(&mut attempt.losses);
-            return Err(first);
         }
-        return Err(pair::ineligible());
+        return Err(first);
     }
     let (mut qualification, false) = qualification.ok_or_else(pair::ineligible)? else {
         return Err(pair::ineligible());

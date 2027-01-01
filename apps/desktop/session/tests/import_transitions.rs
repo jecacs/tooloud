@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use librecompose_desktop_session::{
     Host,
-    import::{CANDIDATE_LIMIT, Candidate, Prepared},
+    import::{CANDIDATE_LIMIT, Candidate, Location, Prepared},
 };
 use librecompose_project_core::{NoteValue, Rational, TransitionKind};
 use serde_json::{Value, json};
@@ -310,8 +310,19 @@ fn undeclared_or_out_of_scope_endpoints_remain_review_only() {
     }
 
     let declared = simple_shift();
-    let gp6 =
-        gp6_containers::filesystem(&[("score.gpif", declared.replace("7.2", "6.1.4").as_bytes())]);
+    let shift = prepare(worker(&archive(&declared)));
+    assert!(shift.report.editable, "{:?}", shift.report);
+    let legacy = include_str!("../../../../tests/fixtures/import/legacy/open-e.gpif");
+    let plain_gp6 = gp6_containers::filesystem(&[("score.gpif", legacy.as_bytes())]);
+    let plain = prepare(worker(&plain_gp6));
+    assert!(plain.report.editable, "{:?}", plain.report);
+    let marked_gp6 = legacy.replacen(
+        "</Properties></Note>",
+        &format!("{SHIFT}</Properties></Note>"),
+        1,
+    );
+    assert_ne!(marked_gp6, legacy);
+    let gp6 = gp6_containers::filesystem(&[("score.gpif", marked_gp6.as_bytes())]);
     let controls = [
         ("GP8", archive(&declared.replace("7.2", "8.1.4"))),
         ("GPX BCFS", gp6.clone()),
@@ -354,7 +365,40 @@ fn undeclared_or_out_of_scope_endpoints_remain_review_only() {
     ];
     for (name, bytes) in controls {
         let result = prepare(worker(&bytes));
-        assert!(!result.report.editable, "{name}: {:?}", result.report);
+        let (code, message, location) = if name == "misplaced" {
+            (
+                "gpProfile",
+                "The GP master track contains controls outside the notation profile.",
+                None,
+            )
+        } else {
+            (
+                "gpSlide",
+                "This GP slide is outside the editable profile for Shift and Legato slides.",
+                Some(Location {
+                    part: 1,
+                    staff: 1,
+                    voice: 1,
+                    measure: 1,
+                    element: 1,
+                }),
+            )
+        };
+        let blocker = &result.report.diagnostics[0];
+        assert!(
+            !result.report.editable && blocker.review_only_cause,
+            "{name}: {:?}",
+            result.report
+        );
+        assert_eq!(
+            (
+                blocker.code.as_str(),
+                blocker.message.as_str(),
+                blocker.location
+            ),
+            (code, message, location),
+            "{name}"
+        );
         assert!(
             !result
                 .report
