@@ -1,7 +1,7 @@
 import { model } from "@coderline/alphatab/core";
-import type { Pitch } from "./contract.ts";
+import type { NoteView, Pitch, WrittenValue } from "./contract.ts";
 import type { Drawing, DrawnBar } from "./model.ts";
-import { compare, type Fraction, fraction } from "./written-time.ts";
+import { compare, type Fraction, fraction, writtenEnd } from "./written-time.ts";
 
 const SIGNS: Readonly<Record<number, model.AccidentalType | undefined>> = {
   [-2]: model.AccidentalType.DoubleFlat,
@@ -13,33 +13,75 @@ const SIGNS: Readonly<Record<number, model.AccidentalType | undefined>> = {
 
 interface Attack {
   readonly note: model.Note;
+  readonly view: NoteView;
   readonly onset: Fraction;
+  readonly value: WrittenValue;
   readonly voice: number;
   readonly pitch: Pitch;
 }
 
-type BarSigns = ReadonlyMap<model.Note, model.AccidentalType>;
+interface Slot {
+  readonly onset: Fraction;
+  readonly attacks: readonly Attack[];
+  readonly conflict: boolean;
+}
 
-/** Plans only positions shared by voices. AlphaTab still owns the other signs and all staff geometry. */
-export function planAccidentals(drawing: Drawing): ReadonlyMap<model.Bar, BarSigns> {
-  const planned = new Map<model.Bar, BarSigns>();
-  for (const [bar, drawn] of drawing.bars) {
-    if (drawn.bar.voices.length < 2) continue;
-    const barSigns = new Map<model.Note, model.AccidentalType>();
-    for (const attacks of writtenPositions(drawn, drawing.notes).values()) {
-      const first = attacks[0];
-      if (!first || !attacks.some(({ voice }) => voice !== first.voice)) continue;
-      const key = drawn.bar.writtenKey;
-      const letters = key < 0 ? "BEADGCF" : "FCGDAEB";
-      const inKey = letters.slice(0, Math.abs(key)).includes(first.pitch.step);
-      planPosition(attacks, inKey ? Math.sign(key) : 0, barSigns);
+type BarSigns = Map<model.Note, model.AccidentalType>;
+
+export interface AccidentalPlan {
+  readonly signs: ReadonlyMap<model.Note, model.AccidentalType>;
+  readonly conflicts: readonly Slot[];
+  readonly tieSigns?: {
+    readonly source: model.Bar;
+    /** Whether each sign in the measured union is painted when its origin is on this system. */
+    readonly inSystem: ReadonlyMap<model.Note, boolean>;
+  };
+}
+
+/** Plans written positions shared by voices or continued from the preceding bar. */
+export function planAccidentals(drawing: Drawing): ReadonlyMap<model.Bar, AccidentalPlan> {
+  const positions = new Map([...drawing.bars].map(([bar, drawn]) => [bar, writtenPositions(drawn, drawing.notes)]));
+  const planned = new Map<model.Bar, AccidentalPlan>();
+  for (const [bar, written] of positions) {
+    const signs: BarSigns = new Map();
+    const conflicts: Slot[] = [];
+    const inSystem = new Map<model.Note, boolean>();
+    const source = bar.previousBar;
+    const prior = source?.keySignature === bar.keySignature && source ? positions.get(source) : undefined;
+    for (const [position, slots] of written) {
+      const first = slots[0]?.attacks[0];
+      if (!first) continue;
+      const shared = slots.some(({ attacks }) => attacks.some(({ voice }) => voice !== first.voice));
+      const continued = continuedNotes(slots, prior?.get(position));
+      if (!shared && continued.size === 0) continue;
+      if (shared)
+        conflicts.push(
+          ...slots.filter(
+            ({ attacks, conflict }) => conflict && attacks.some(({ voice }) => voice !== attacks[0]?.voice),
+          ),
+        );
+      const key = bar.keySignature;
+      const keys = key < 0 ? "BEADGCF" : "FCGDAEB";
+      const inKey = keys.slice(0, Math.abs(key)).includes(first.pitch.step);
+      const keyAlteration = inKey ? Math.sign(key) : 0;
+      planPosition(slots, keyAlteration, signs);
+      if (!continued.size) continue;
+      const tied: BarSigns = new Map();
+      planPosition(slots, keyAlteration, tied, continued);
+      for (const [note, sign] of tied) {
+        const ordinary = signs.get(note);
+        if (sign === ordinary || ordinary === undefined) continue;
+        inSystem.set(note, sign !== model.AccidentalType.None);
+        if (ordinary === model.AccidentalType.None) signs.set(note, sign);
+      }
     }
-    if (barSigns.size) planned.set(bar, barSigns);
+    if (signs.size)
+      planned.set(bar, { signs, conflicts, ...(source && inSystem.size && { tieSigns: { source, inSystem } }) });
   }
   return planned;
 }
 
-function writtenPositions({ bar, beats }: DrawnBar, notes: Drawing["notes"]): Map<string, Attack[]> {
+function writtenPositions({ bar, beats }: DrawnBar, notes: Drawing["notes"]): ReadonlyMap<string, Slot[]> {
   const positions = new Map<string, Attack[]>();
   for (const [lane, { voice, cells }] of bar.voices.entries()) {
     for (const [index, cell] of cells.entries()) {
@@ -47,26 +89,27 @@ function writtenPositions({ bar, beats }: DrawnBar, notes: Drawing["notes"]): Ma
       if (cell.kind !== "notes" || !beat) continue;
       const onset = fraction(cell.onset);
       for (const note of beat.notes) {
-        const pitch = notes.get(note)?.view.written;
-        if (!pitch || note.isPercussion) continue;
+        const view = notes.get(note)?.view;
+        const pitch = view?.written;
+        if (!view || !pitch || note.isPercussion) continue;
         const key = `${pitch.step}${pitch.octave}`;
-        const attack = { note, onset, voice, pitch };
+        const attack = { note, view, onset, value: cell.value, voice, pitch };
         const position = positions.get(key);
         if (position) position.push(attack);
         else positions.set(key, [attack]);
       }
     }
   }
-  return positions;
+  return new Map([...positions].map(([key, attacks]) => [key, slotsOf(attacks)]));
 }
 
-function planPosition(attacks: Attack[], keyAlteration: number, planned: Map<model.Note, model.AccidentalType>): void {
+function slotsOf(attacks: Attack[]): Slot[] {
   // Stable sort keeps the source-order owner of a sign at an exact unison.
   attacks.sort((a, b) => {
     const order = compare(a.onset, b.onset);
     return order < 0n ? -1 : order > 0n ? 1 : 0;
   });
-  let previous: number | undefined = keyAlteration;
+  const slots: Slot[] = [];
   for (let start = 0; start < attacks.length; ) {
     const first = attacks[start];
     if (!first) break;
@@ -75,17 +118,79 @@ function planPosition(attacks: Attack[], keyAlteration: number, planned: Map<mod
       end += 1;
     }
     const simultaneous = attacks.slice(start, end);
-    const alteration = first.pitch.alteration;
-    if (simultaneous.some(({ pitch }) => pitch.alteration !== alteration)) {
-      // Let the renderer draw the conflict. The next clear onset restates the pitch.
-      previous = undefined;
-    } else {
-      for (const [index, { note }] of simultaneous.entries()) {
-        const sign = index === 0 && alteration !== previous ? SIGNS[alteration] : model.AccidentalType.None;
-        if (sign !== undefined) planned.set(note, sign);
-      }
-      previous = alteration;
-    }
+    slots.push({
+      onset: first.onset,
+      attacks: simultaneous,
+      conflict: simultaneous.some(({ pitch }) => pitch.alteration !== first.pitch.alteration),
+    });
     start = end;
+  }
+  return slots;
+}
+
+function continuedNotes(slots: readonly Slot[], previous?: readonly Slot[]): ReadonlySet<model.Note> {
+  const continued = new Set<model.Note>();
+  if (!previous || !slots[0]?.attacks.some(({ view, onset }) => onset[0] === 0n && view.tieFrom)) return continued;
+  const sources = new Map<string, Attack>();
+  for (const slot of previous) {
+    if (slot.conflict) continue;
+    for (const attack of slot.attacks) {
+      if (attack.view.tieTo) sources.set(attack.view.note, attack);
+    }
+  }
+  const chain = new Map<string, Attack>();
+  for (const slot of slots) {
+    if (slot.conflict) continue;
+    for (const attack of slot.attacks) {
+      const { view, onset } = attack;
+      if (!view.tieFrom || view.articulation === "dead") continue;
+      // Rust validates cross-bar adjacency. Follow only a reciprocal edge at the written downbeat.
+      const from = onset[0] === 0n ? sources.get(view.tieFrom) : chain.get(view.tieFrom);
+      if (
+        from?.view.tieTo !== view.note ||
+        from.view.articulation === "dead" ||
+        from.voice !== attack.voice ||
+        from.pitch.alteration !== attack.pitch.alteration ||
+        (onset[0] !== 0n && compare(writtenEnd(from.onset, from.value), onset) !== 0n)
+      )
+        continue;
+      continued.add(attack.note);
+      chain.set(view.note, attack);
+    }
+  }
+  return continued;
+}
+
+function planPosition(
+  slots: readonly Slot[],
+  keyAlteration: number,
+  planned: BarSigns,
+  continued?: ReadonlySet<model.Note>,
+): void {
+  let previous: number | undefined = keyAlteration;
+  for (const { attacks, conflict } of slots) {
+    if (conflict) {
+      const printed = new Set<number>();
+      for (const {
+        note,
+        pitch: { alteration },
+      } of attacks) {
+        const sign = printed.has(alteration) ? model.AccidentalType.None : SIGNS[alteration];
+        if (sign !== undefined) planned.set(note, sign);
+        printed.add(alteration);
+      }
+      // The next clear onset restates the pitch after the conflicting spellings.
+      previous = undefined;
+      continue;
+    }
+    const owner = attacks.find(({ note }) => !continued?.has(note));
+    for (const attack of attacks) {
+      const sign =
+        attack === owner && attack.pitch.alteration !== previous
+          ? SIGNS[attack.pitch.alteration]
+          : model.AccidentalType.None;
+      if (sign !== undefined) planned.set(attack.note, sign);
+    }
+    if (owner) previous = owner.pitch.alteration;
   }
 }

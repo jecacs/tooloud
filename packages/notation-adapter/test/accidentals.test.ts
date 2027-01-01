@@ -79,8 +79,8 @@ test.each([
 function plannedByName(score: ScoreWindow) {
   const drawing = buildDrawing(score, new Settings());
   return Object.fromEntries(
-    [...planAccidentals(drawing).values()].flatMap((bar) =>
-      [...bar].map(([tone, sign]) => [drawing.notes.get(tone)?.view.note, sign]),
+    [...planAccidentals(drawing).values()].flatMap(({ signs }) =>
+      [...signs].map(([tone, sign]) => [drawing.notes.get(tone)?.view.note, sign]),
     ),
   );
 }
@@ -154,19 +154,47 @@ test.each([false, true])("prints a single sign for identical simultaneous spelli
 test.each([false, true])("restates F after conflicting simultaneous spellings (reversed %s)", async (reverse) => {
   const score = unisonMeasure(true, reverse);
   expect(plannedByName(score)).toEqual({
+    upper: model.AccidentalType.Natural,
+    lower: model.AccidentalType.Sharp,
     restatement: model.AccidentalType.Sharp,
     repeat: model.AccidentalType.None,
     "first-c": model.AccidentalType.Sharp,
     "later-c": model.AccidentalType.None,
   });
   const layout = await render(score);
-  // There is no requirement about how the two conflicting heads share their space.
   expect(signsNearHeads(layout, ["restatement", "repeat", "first-c", "later-c"]).byHead).toEqual([
     [SIGN.sharp],
     [],
     [SIGN.sharp],
     [],
   ]);
+});
+
+test("compares distinct written positions and simultaneous rational onsets exactly", async () => {
+  const equivalent = fractionalMeasure("1/2", "2/4");
+  expect(plannedByName(equivalent)).toEqual({ early: model.AccidentalType.Sharp, late: model.AccidentalType.Natural });
+  expect([...planAccidentals(buildDrawing(equivalent, new Settings())).values()][0]?.conflicts).toHaveLength(1);
+  const distinct = fractionalMeasure("1/2", "500000000000000001/1000000000000000000");
+  expect([...planAccidentals(buildDrawing(distinct, new Settings())).values()][0]?.conflicts).toHaveLength(0);
+
+  const enharmonic = scoreWindow(GUITAR, [
+    {
+      name: "guitar",
+      clef: "trebleOctaveDown",
+      key: 1,
+      bars: [
+        [
+          [notes("f-event", "0", quarter, note("f", "F#5", { string: 1, fret: 2 }))],
+          [notes("g-event", "0", quarter, note("g", "Gb5", { string: 2, fret: 7 }))],
+        ],
+      ],
+    },
+  ]);
+  expect(plannedByName(enharmonic)).toEqual({});
+  const layout = await render(enharmonic);
+  const halfSpace = linesOf(layout, "m1", "staff").gap / 2;
+  expect(middleOf(layout, "f", "staff").y - middleOf(layout, "g", "staff").y).toBeCloseTo(halfSpace);
+  expect(signsAtHeads(layout, ["f", "g"], [SIGN.sharp])).toEqual([[], [SIGN.flat]]);
 });
 
 test("forgets an unresolved simultaneous conflict at the next bar line", () => {
@@ -188,7 +216,12 @@ test("forgets an unresolved simultaneous conflict at the next bar line", () => {
       ],
     },
   ]);
-  expect(plannedByName(score)).toEqual({ early: model.AccidentalType.None, late: model.AccidentalType.None });
+  expect(plannedByName(score)).toEqual({
+    natural: model.AccidentalType.Natural,
+    sharp: model.AccidentalType.Sharp,
+    early: model.AccidentalType.None,
+    late: model.AccidentalType.None,
+  });
 });
 
 function layeredScore(): ScoreWindow {
@@ -322,39 +355,173 @@ test("does not plan percussion or tones without a written pitch", () => {
   expect(plannedByName(unspelled)).toEqual({});
 });
 
-test("starts accidental carry again at a tied destination and preserves both tie overlays", async () => {
-  const from = { ...note("origin", "F5", { string: 1, fret: 1 }), tieTo: "early" };
-  const to = { ...note("early", "F5", { string: 1, fret: 1 }), tieFrom: "origin" };
-  const late = note("late", "F5", { string: 1, fret: 1 });
-  const score = scoreWindow(GUITAR, [
-    {
-      name: "guitar",
-      clef: "trebleOctaveDown",
-      key: 1,
-      bars: [
-        [blank(), [...blank().slice(0, 3), notes("from", "3", quarter, from)]],
+function crossBarNaturals({
+  tied = true,
+  singleVoice = false,
+  changeKey = false,
+  clip = false,
+  conflict = false,
+  lateSharp = false,
+  chain = false,
+} = {}): ScoreWindow {
+  const from = { ...note("origin", "F5", { string: 1, fret: 1 }), ...(tied && { tieTo: "early" }) };
+  const to = {
+    ...note("early", "F5", { string: 1, fret: 1 }),
+    ...(tied && { tieFrom: "origin" }),
+    ...(chain && { tieTo: "held" }),
+  };
+  const late = note("late", lateSharp ? "F#5" : "F5", { string: 1, fret: lateSharp ? 2 : 1 });
+  const source = [...blank().slice(0, 3), notes("from", "3", quarter, from)];
+  const downbeat = notes("early-event", "0", quarter, to);
+  const attack = notes("late-event", "2", quarter, late);
+  const follow = chain
+    ? notes("held-event", "1", quarter, { ...note("held", "F5", { string: 1, fret: 1 }), tieFrom: "early" })
+    : space("1", quarter);
+  const target = singleVoice
+    ? [[downbeat, follow, attack, space("3", quarter)]]
+    : [
         [
-          [space("0", value("half")), notes("late-event", "2", quarter, late), space("3", quarter)],
-          [notes("early-event", "0", quarter, to), space("1", value("half")), space("3", quarter)],
+          ...(conflict
+            ? [
+                notes("conflict-event", "0", quarter, note("sharper", "F#5", { string: 2, fret: 7 })),
+                space("1", quarter),
+              ]
+            : [space("0", value("half"))]),
+          attack,
+          space("3", quarter),
         ],
-      ],
-    },
-  ]);
-  const layout = await render(score);
-  expect(linesOf(layout, "m2", "staff").top).toBe(linesOf(layout, "m1", "staff").top);
-  expect(signsAtHeads(layout, ["origin", "early", "late"], [SIGN.sharp])).toEqual([[SIGN.natural], [SIGN.natural], []]);
+        [downbeat, space("1", value("half")), space("3", quarter)],
+      ];
+  const bars = clip ? [target] : [singleVoice ? [source] : [blank(), source], target];
+  const score = scoreWindow(GUITAR, [{ name: "guitar", clef: "trebleOctaveDown", key: 1, bars }], {
+    first: clip ? 2 : 1,
+    measureCount: 2,
+  });
+  if (!changeKey) return score;
+  return {
+    ...score,
+    parts: score.parts.map((part) => ({
+      ...part,
+      staves: part.staves.map((staff) => ({
+        ...staff,
+        bars: staff.bars.map((bar) => (bar.measure === "m2" ? { ...bar, writtenKey: 2, explicitKey: true } : bar)),
+      })),
+    })),
+  };
+}
+
+function expectTiePaths(layout: Layout, count: number) {
   for (const view of ["staff", "tab"] as const) {
     expect(
       layout.pieces.flatMap(({ svg }) => [...svg.matchAll(new RegExp(`<path data-tie="${view}"`, "g"))]),
-    ).toHaveLength(1);
-    for (const [note, event] of [
-      ["origin", "from"],
-      ["early", "early-event"],
-      ["late", "late-event"],
-    ] as const) {
-      const { x, y } = middleOf(layout, note, view);
-      expect(noteAt(layout.geometry, x, y)).toMatchObject({ note, event, view });
+    ).toHaveLength(count);
+  }
+}
+
+const boundaryTones = ["origin", "early", "late"] as const;
+
+test.each([false, true])(
+  "omits a repeated tie sign in one system and restates it at the next attack (one voice: %s)",
+  async (singleVoice) => {
+    const layout = await render(crossBarNaturals({ singleVoice }));
+    expect(linesOf(layout, "m2", "staff").top).toBe(linesOf(layout, "m1", "staff").top);
+    expect(signsAtHeads(layout, boundaryTones, [SIGN.sharp])).toEqual([[SIGN.natural], [], [SIGN.natural]]);
+    expectTiePaths(layout, 1);
+    for (const view of ["staff", "tab"] as const) {
+      for (const [note, event] of [
+        ["origin", "from"],
+        ["early", "early-event"],
+        ["late", "late-event"],
+      ] as const) {
+        const { x, y } = middleOf(layout, note, view);
+        expect(noteAt(layout.geometry, x, y)).toMatchObject({ note, event, view });
+      }
     }
+  },
+);
+
+test("a tied chain does not give its accidental to a later independent attack", async () => {
+  const chained = await render(crossBarNaturals({ singleVoice: true, chain: true }));
+  expect(signsAtHeads(chained, ["origin", "early", "held", "late"], [SIGN.sharp])).toEqual([
+    [SIGN.natural],
+    [],
+    [],
+    [SIGN.natural],
+  ]);
+  expectTiePaths(chained, 2);
+
+  const keyPitch = await render(crossBarNaturals({ lateSharp: true }));
+  expect(signsAtHeads(keyPitch, boundaryTones, [SIGN.sharp])).toEqual([[SIGN.natural], [], []]);
+});
+
+test("continues to show the natural at a wrap, on a clipped edge and after a key change", async () => {
+  const wrapped = await render(crossBarNaturals(), 250);
+  expect(linesOf(wrapped, "m2", "staff").top).toBeGreaterThan(linesOf(wrapped, "m1", "staff").top);
+  expect(signsAtHeads(wrapped, boundaryTones, [SIGN.sharp, SIGN.sharp])).toEqual([[SIGN.natural], [SIGN.natural], []]);
+  expectTiePaths(wrapped, 2);
+
+  const clipped = await render(crossBarNaturals({ clip: true }));
+  expect(signsAtHeads(clipped, ["early", "late"], [SIGN.sharp])).toEqual([[SIGN.natural], []]);
+  expectTiePaths(clipped, 1);
+
+  const changed = await render(crossBarNaturals({ changeKey: true }));
+  expect(linesOf(changed, "m2", "staff").top).toBe(linesOf(changed, "m1", "staff").top);
+  expect(signsNearHeads(changed, boundaryTones).byHead).toEqual([[SIGN.natural], [SIGN.natural], []]);
+  expectTiePaths(changed, 1);
+});
+
+test("keeps independent attacks and both signs at a conflicting continuation", async () => {
+  const independent = await render(crossBarNaturals({ tied: false }));
+  expect(signsAtHeads(independent, boundaryTones, [SIGN.sharp])).toEqual([[SIGN.natural], [SIGN.natural], []]);
+  expectTiePaths(independent, 0);
+
+  const competing = await render(crossBarNaturals({ conflict: true }));
+  const second = linesOf(competing, "m2", "staff");
+  const firstHead = Math.min(middleOf(competing, "early", "staff").x, middleOf(competing, "sharper", "staff").x);
+  expect(
+    signsOf(competing)
+      .filter(({ x, code }) => x > second.left && x < firstHead && accidentalCodes.includes(code))
+      .map(({ code }) => code)
+      .sort(),
+  ).toEqual([SIGN.natural, SIGN.sharp]);
+  expect(signsNearHeads(competing, ["late"]).byHead).toEqual([[SIGN.natural]]);
+  expectTiePaths(competing, 1);
+});
+
+test("a delayed wide tie layout cannot replace the mounted wrap and its geometry", async () => {
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const renderer = createAlphaTabRenderer();
+  const host = { innerHTML: "" } as HTMLElement;
+  const stage = new Stage(host, {
+    async layout(request) {
+      const result = await renderer.layout(request);
+      if (request.width === 800) await hold;
+      return result;
+    },
+    dispose: () => renderer.dispose(),
+  });
+  const score = crossBarNaturals();
+  const stale = stage.show({ score, width: 800, scale: 1 });
+  try {
+    const current = await stage.show({ score, width: 250, scale: 1 });
+    if (!current) throw new Error("Missing the latest wrapped layout.");
+    const mounted = host.innerHTML;
+    expectTiePaths(current.layout, 2);
+    expect(signsAtHeads(current.layout, boundaryTones, [SIGN.sharp, SIGN.sharp])).toEqual([
+      [SIGN.natural],
+      [SIGN.natural],
+      [],
+    ]);
+    release();
+    expect(await stale).toBeNull();
+    expect(stage.shown).toBe(current);
+    expect(host.innerHTML).toBe(mounted);
+  } finally {
+    release();
+    stage.dispose();
   }
 });
 

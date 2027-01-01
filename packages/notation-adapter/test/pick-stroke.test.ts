@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createAlphaTabRenderer, validScoreFrettedTechniques } from "../src/index.ts";
-import { signsOf } from "./drawing.ts";
+import { linesOf, middleOf, signsOf } from "./drawing.ts";
 import { guitar, note, rest, scoreWindow, space, value } from "./scores.ts";
 
 const quarter = value("quarter");
@@ -25,8 +25,21 @@ test("draws one pick direction per attack in linked staff and TAB, including a c
       width: 540,
       scale: 1,
     });
-    const marks = signsOf(layout).filter(({ code }) => code === 0xe612 || code === 0xe610);
-    expect(marks.sort((a, b) => a.x - b.x).map(({ code }) => code)).toEqual([0xe612, 0xe610]);
+    const marks = signsOf(layout)
+      .filter(({ code }) => code === 0xe612 || code === 0xe610)
+      .sort((a, b) => a.x - b.x);
+    expect(marks.map(({ code }) => code)).toEqual([0xe612, 0xe610]);
+    const staff = linesOf(layout, "m1", "staff");
+    const tab = linesOf(layout, "m1", "tab");
+    for (const [index, attack] of ["high", "low"].entries()) {
+      const mark = marks[index];
+      if (!mark) throw new Error(`Missing the pick sign for ${attack}.`);
+      expect(mark.y, attack).toBeGreaterThan(staff.top + (staff.count - 1) * staff.gap);
+      expect(mark.y, attack).toBeLessThan(tab.top);
+      for (const view of ["staff", "tab"] as const) {
+        expect(Math.abs(mark.x - middleOf(layout, attack, view).x), `${attack} in ${view}`).toBeLessThan(staff.gap);
+      }
+    }
   } finally {
     renderer.dispose();
   }

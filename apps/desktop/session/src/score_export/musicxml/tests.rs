@@ -469,8 +469,8 @@ fn exact_xml_grid_accepts_its_maximum_but_refuses_a_larger_denominator() {
     assert!(body.contains("<forward><duration>49148</duration><voice>1</voice></forward>"));
     let issue = blocked(&example(16_384));
     assert_eq!(
-        (issue.part, issue.bar, issue.voice),
-        (Some(1), Some(1), Some(1))
+        (issue.code.as_str(), issue.part, issue.bar, issue.voice),
+        ("exactTiming", Some(1), Some(1), Some(1))
     );
 }
 

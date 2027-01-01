@@ -1,7 +1,8 @@
 import { model, type platform, type rendering } from "@coderline/alphatab/core";
-import { planAccidentals } from "./accidentals.ts";
+import { type AccidentalPlan, planAccidentals } from "./accidentals.ts";
 import { isSingleNoteArticulation, pickingSlashes } from "./fretted-techniques.ts";
-import type { Drawing } from "./model.ts";
+import type { Drawing, DrawnBar } from "./model.ts";
+import { compare, fraction } from "./written-time.ts";
 
 // The pinned renderer exposes the bar factory through the page layout so we can
 // choose the accidentals and attach technique ink before it measures the chord.
@@ -14,7 +15,11 @@ interface StaffRenderer {
   readonly accidentalHelper?: {
     applyAccidental(note: model.Note): model.AccidentalType;
   };
+  readonly staff: { readonly barRenderers: readonly StaffRenderer[] };
+  readonly bar: model.Bar;
+  readonly index: number;
   readonly smuflMetrics: {
+    readonly accidentalPadding: number;
     readonly glyphWidths: ReadonlyMap<number, number>;
     readonly glyphHeights: ReadonlyMap<number, number>;
     readonly glyphTop: ReadonlyMap<number, number>;
@@ -24,22 +29,50 @@ interface StaffRenderer {
   hasStem(beat: model.Beat): boolean;
   paintBeamingStem(beat: model.Beat, y: number, x: number, top: number, bottom: number, canvas: platform.ICanvas): void;
   addBeatGlyph(beat: BeatGlyph): void;
+  createBeatGlyphs(): void;
   getChordNoteHeadInfo(start: number, direction: number): SharedHeads;
 }
 
 interface BeatGlyph {
   readonly beat: model.Beat;
+  readonly preNotes: PreNotes | null;
   readonly onNotes: {
-    noteHeads: { _alignNoteHeadsGroup(group: HeadGroup): void };
+    x: number;
+    readonly onTimeX: number;
+    noteHeads: { readonly x: number; _alignNoteHeadsGroup(group: HeadGroup): void };
     _createNoteGlyphs(): void;
     _createNoteHeadGlyph(note: model.Note): Head;
   };
+  updateWidth(): void;
+}
+
+interface PreNotes {
+  readonly width: number;
+  readonly glyphs: readonly unknown[] | null;
+  readonly accidentals: AccidentalGroup | null;
+  placeSpacing(width: number): void;
+  _createAccidentalGlyph(note: model.Note, group: AccidentalGroup | null): AccidentalGroup | null;
+}
+
+interface AccidentalGlyph {
+  x: number;
+  readonly y: number;
+  paint(x: number, y: number, canvas: platform.ICanvas): void;
+}
+
+interface AccidentalGroup {
+  readonly x: number;
+  readonly width: number;
+  glyphs: AccidentalGlyph[] | null;
+  applyInitialNotePadding: boolean;
+  doLayout(): void;
 }
 
 interface Head {
   readonly note: model.Note | null;
   readonly steps: number;
   readonly colorOverride?: model.Color;
+  readonly centerOnStem: boolean;
   x: number;
   y: number;
   width: number;
@@ -52,6 +85,8 @@ interface Head {
 
 interface HeadGroup {
   readonly correctNotes: readonly Head[];
+  readonly correctNotesMinX: number;
+  readonly correctNotesWidth: number;
   readonly displacedNotes: readonly Head[] | null;
   readonly stemX: number;
   maxX: number;
@@ -92,8 +127,10 @@ export function decorateStaffBars(renderer: rendering.ScoreRenderer, drawing: Dr
       decorated.create = (owner, bar) => {
         const body = factory.create(owner, bar);
         const barSigns = signs.get(bar);
-        if (barSigns) applyPlannedAccidentals(body, barSigns);
-        if (bars.has(bar)) decorateBar(body, drawing, marked);
+        if (barSigns) applyPlannedAccidentals(body, barSigns.signs);
+        const hasMarks = bars.has(bar);
+        if (hasMarks || barSigns?.conflicts.length || barSigns?.tieSigns)
+          decorateBar(body, drawing, marked, hasMarks, barSigns);
         return body;
       };
       staff._factory = decorated;
@@ -119,12 +156,41 @@ function applyPlannedAccidentals(
   };
 }
 
-function decorateBar(renderer: StaffRenderer, drawing: Drawing, marked: ReadonlySet<model.Note>): void {
+function decorateBar(
+  renderer: StaffRenderer,
+  drawing: Drawing,
+  marked: ReadonlySet<model.Note>,
+  hasMarks: boolean,
+  plan?: AccidentalPlan,
+): void {
+  const conflicts = new Map<model.Note, AccidentalPlan["conflicts"][number]>();
+  for (const slot of plan?.conflicts ?? []) {
+    for (const { note } of slot.attacks) conflicts.set(note, slot);
+  }
+  const needsHeadLayout = hasMarks || conflicts.size > 0;
+  const shareRoom = (a: Head, b: Head): boolean => {
+    if (Math.abs(a.steps - b.steps) > 1) return false;
+    if ((a.note && marked.has(a.note)) || (b.note && marked.has(b.note))) return true;
+    if (!a.note || !b.note) return false;
+    const conflict = conflicts.get(a.note);
+    return (
+      conflict !== undefined &&
+      conflict === conflicts.get(b.note) &&
+      drawing.notes.get(a.note)?.view.written?.alteration !== drawing.notes.get(b.note)?.view.written?.alteration
+    );
+  };
+  const containers = new Map<model.Beat, BeatGlyph>();
   const attachments = new Map<model.Beat, readonly Attachment[]>();
+  const accidentalGlyphs = new Map<model.Note, AccidentalGlyph>();
   const shiftedHeads = new WeakSet<Head>();
   const addBeat = renderer.addBeatGlyph;
   renderer.addBeatGlyph = (beat) => {
-    if (!beat.beat.isEmpty && !beat.beat.isRest) {
+    const conflictSigns = beat.beat.notes.filter((note) => conflicts.has(note) && plan?.signs.get(note));
+    const tieSigns = plan?.tieSigns;
+    if (conflictSigns.length || beat.beat.notes.some((note) => tieSigns?.inSystem.has(note)))
+      decorateAccidentalGlyphs(renderer, beat.preNotes, conflictSigns, accidentalGlyphs, tieSigns);
+    if (needsHeadLayout && !beat.beat.isEmpty && !beat.beat.isRest) {
+      containers.set(beat.beat, beat);
       const { onNotes } = beat;
       const glyphs: Attachment[] = [];
       const createHead = onNotes._createNoteHeadGlyph;
@@ -150,7 +216,7 @@ function decorateBar(renderer: StaffRenderer, drawing: Drawing, marked: Readonly
         const align = chord._alignNoteHeadsGroup;
         chord._alignNoteHeadsGroup = (group) => {
           align.call(chord, group);
-          separateHeads(group, marked, shiftedHeads);
+          separateHeads(group, shareRoom, shiftedHeads);
           for (const glyph of glyphs) glyph.group = group;
           attachments.set(beat.beat, glyphs);
         };
@@ -158,6 +224,23 @@ function decorateBar(renderer: StaffRenderer, drawing: Drawing, marked: Readonly
     }
     addBeat.call(renderer, beat);
   };
+  if (plan?.conflicts.length) {
+    const createBeats = renderer.createBeatGlyphs;
+    renderer.createBeatGlyphs = () => {
+      createBeats.call(renderer);
+      const bar = drawing.bars.get(renderer.bar);
+      if (!bar) throw new Error("Missing projected bar for the accidental columns.");
+      separateAccidentalColumns(
+        bar,
+        plan.conflicts,
+        containers,
+        attachments,
+        accidentalGlyphs,
+        renderer.smuflMetrics.accidentalPadding,
+      );
+    };
+  }
+  if (!needsHeadLayout) return;
   attachStems(renderer, attachments, shiftedHeads);
   const sharedHeads = renderer.getChordNoteHeadInfo;
   const bound = new WeakSet<SharedHeads>();
@@ -171,11 +254,163 @@ function decorateBar(renderer: StaffRenderer, drawing: Drawing, marked: Readonly
         finish.call(heads, metrics);
         if (finished) return;
         finished = true;
-        separateVoices(heads, marked);
+        separateVoices(heads, shareRoom);
       };
     }
     return heads;
   };
+}
+
+function decorateAccidentalGlyphs(
+  renderer: StaffRenderer,
+  preNotes: PreNotes | null,
+  conflictSigns: readonly model.Note[],
+  glyphs: Map<model.Note, AccidentalGlyph>,
+  ties?: AccidentalPlan["tieSigns"],
+): void {
+  if (!preNotes || typeof preNotes._createAccidentalGlyph !== "function") {
+    throw new Error("alphaTab 1.9.0 score rendering requires the native pre-note accidental glyph.");
+  }
+  const create = preNotes._createAccidentalGlyph;
+  preNotes._createAccidentalGlyph = (note, group) => {
+    const first = group?.glyphs?.length ?? 0;
+    const result = create.call(preNotes, note, group);
+    const whenOnSystem = ties?.inSystem.get(note);
+    const conflicting = conflictSigns.includes(note);
+    if (whenOnSystem === undefined && !conflicting) return result;
+    // The pinned renderer appends the primary sign before any harmonic helper.
+    const glyph = result?.glyphs?.[first];
+    if (!glyph) throw new Error("alphaTab did not create a planned accidental glyph.");
+    if (conflicting) glyphs.set(note, glyph);
+    if (ties && whenOnSystem !== undefined) {
+      const paint = glyph.paint;
+      glyph.paint = (...args) => {
+        // A measured bar can move to a new system. Check the staff that actually paints it.
+        const sameSystem = renderer.staff.barRenderers[renderer.index - 1]?.bar === ties.source;
+        if (sameSystem === whenOnSystem) paint.apply(glyph, args);
+      };
+    }
+    return result;
+  };
+}
+
+interface AccidentalPrefix {
+  readonly container: BeatGlyph;
+  readonly preNotes: PreNotes;
+  readonly leftHead: number;
+}
+
+/** Pack signs together at a conflicting exact onset, before alphaTab registers the beat springs. */
+function separateAccidentalColumns(
+  drawing: DrawnBar,
+  conflicts: AccidentalPlan["conflicts"],
+  containers: ReadonlyMap<model.Beat, BeatGlyph>,
+  attachments: ReadonlyMap<model.Beat, readonly Attachment[]>,
+  accidentalGlyphs: ReadonlyMap<model.Note, AccidentalGlyph>,
+  padding: number,
+): void {
+  const ordered = [...conflicts].sort(byOnset);
+  const attacks = drawing.bar.voices
+    .flatMap(({ cells }, voice) =>
+      cells.flatMap((cell, index) => {
+        const beat = drawing.beats[voice]?.[index];
+        return beat && cell.kind === "notes" ? [{ beat, onset: fraction(cell.onset) }] : [];
+      }),
+    )
+    .sort(byOnset);
+  let cursor = 0;
+  for (const [index, slot] of ordered.entries()) {
+    const next = ordered[index + 1];
+    if (next && compare(slot.onset, next.onset) === 0n) continue;
+    const prefixes: AccidentalPrefix[] = [];
+    const owners = new Map<AccidentalGlyph, number>();
+    let edge = Infinity;
+    for (let attack = attacks[cursor]; attack && compare(attack.onset, slot.onset) <= 0n; attack = attacks[cursor]) {
+      cursor++;
+      if (compare(attack.onset, slot.onset) !== 0n) continue;
+      const container = containers.get(attack.beat);
+      if (!container) continue;
+      const { preNotes, onNotes } = container;
+      let leftHead = Infinity;
+      for (const { note, head, group } of attachments.get(attack.beat) ?? []) {
+        const x = headLeft(head) + (group?.multiVoiceShiftX ?? 0) + onNotes.noteHeads.x - onNotes.onTimeX;
+        leftHead = Math.min(leftHead, x);
+        const glyph = accidentalGlyphs.get(note);
+        if (glyph) owners.set(glyph, x);
+      }
+      edge = Math.min(edge, leftHead);
+      if (preNotes?.glyphs?.length) prefixes.push({ container, preNotes, leftHead });
+    }
+    packOnsetAccidentals(prefixes, owners, edge, padding);
+  }
+}
+
+function packOnsetAccidentals(
+  prefixes: AccidentalPrefix[],
+  owners: ReadonlyMap<AccidentalGlyph, number>,
+  leftHead: number,
+  padding: number,
+): void {
+  const exemplar = prefixes.find(({ preNotes }) => preNotes.accidentals)?.preNotes.accidentals;
+  if (!exemplar) return;
+  const glyphs = prefixes.flatMap(({ preNotes }) => preNotes.accidentals?.glyphs ?? []);
+  orderOnsetAccidentals(glyphs, owners);
+  // Measure one native column group, leaving each glyph in its own group for paint.
+  const measured: AccidentalGroup = Object.create(exemplar);
+  measured.glyphs = glyphs;
+  measured.applyInitialNotePadding = prefixes.some(({ preNotes }) => preNotes.accidentals?.applyInitialNotePadding);
+  measured.doLayout();
+  // Leave one more unit of native padding between occupied columns for the painted edges.
+  const columns = [...new Set(glyphs.map(({ x }) => x))].sort((a, b) => a - b);
+  const extraByColumn = new Map(columns.map((x, index) => [x, index * padding]));
+  for (const glyph of glyphs) glyph.x += extraByColumn.get(glyph.x) ?? 0;
+  const span = measured.width + padding * Math.max(0, columns.length - 1);
+  const signsLeft = leftHead - padding - span;
+  let effectsEdge = signsLeft - padding;
+  prefixes.sort((a, b) => b.leftHead - a.leftHead);
+  for (const { container, preNotes } of prefixes) {
+    const signs = preNotes.accidentals;
+    const effectsWidth = signs?.x ?? preNotes.width;
+    const right = -container.onNotes.onTimeX;
+    // Replace each private sign width with the same onset span. The spring takes the maximum.
+    const withoutSigns = preNotes.width - (signs?.width ?? 0);
+    const left = Math.min(right - withoutSigns, effectsWidth > 0 ? effectsEdge - effectsWidth : signsLeft);
+    resizePrefix(container, preNotes, right - left - preNotes.width);
+    if (effectsWidth > 0) effectsEdge = left - padding;
+    if (!signs) continue;
+    const offset = signsLeft - (left + signs.x);
+    for (const glyph of signs.glyphs ?? []) glyph.x += offset;
+  }
+}
+
+/** Native packing is stable by staff height and assigns the rightmost columns first. */
+function orderOnsetAccidentals(glyphs: AccidentalGlyph[], owners: ReadonlyMap<AccidentalGlyph, number>): void {
+  const rows = new Map<number, { index: number; glyph: AccidentalGlyph; headX: number }[]>();
+  for (const [index, glyph] of glyphs.entries()) {
+    const headX = owners.get(glyph);
+    if (headX === undefined) continue;
+    const item = { index, glyph, headX };
+    const row = rows.get(glyph.y);
+    if (row) row.push(item);
+    else rows.set(glyph.y, [item]);
+  }
+  for (const row of rows.values()) {
+    if (row.length < 2) continue;
+    const ordered = [...row].sort((a, b) => b.headX - a.headX);
+    for (const [rank, { index, glyph }] of row.entries()) glyphs[index] = ordered[rank]?.glyph ?? glyph;
+  }
+}
+
+function resizePrefix(container: BeatGlyph, preNotes: PreNotes, extra: number): void {
+  if (!extra) return;
+  preNotes.placeSpacing(extra);
+  container.onNotes.x += extra;
+  container.updateWidth();
+}
+
+function byOnset(a: { onset: ReturnType<typeof fraction> }, b: { onset: ReturnType<typeof fraction> }): number {
+  const order = compare(a.onset, b.onset);
+  return order < 0n ? -1 : order > 0n ? 1 : 0;
 }
 
 interface Attachment {
@@ -240,46 +475,47 @@ function attachStems(
   };
 }
 
+function headLeft(head: Head): number {
+  return head.x + head.offsetX - (head.centerOnStem ? head.width / 2 : 0);
+}
+
 function groupHeads({ correctNotes, displacedNotes }: HeadGroup): Head[] {
   return [...correctNotes, ...(displacedNotes ?? [])];
 }
 
 /** An unison can share a head only when neither tone has its own mark. */
-function separateHeads(group: HeadGroup, marked: ReadonlySet<model.Note>, shiftedHeads: WeakSet<Head>): void {
-  const heads = groupHeads(group).sort((a, b) => a.x - b.x);
+function separateHeads(group: HeadGroup, shareRoom: (a: Head, b: Head) => boolean, shiftedHeads: WeakSet<Head>): void {
+  const heads = groupHeads(group).sort((a, b) => headLeft(a) - headLeft(b));
   for (const [index, head] of heads.entries()) {
     const aligned = head.x;
     for (let at = 0; at < index; at++) {
       const other = heads[at];
-      if (other && shareHeadRoom(head, other, marked)) head.x = Math.max(head.x, other.x + other.width + 2);
+      if (other && shareRoom(head, other)) head.x += Math.max(0, headLeft(other) + other.width + 2 - headLeft(head));
     }
     if (head.x !== aligned) shiftedHeads.add(head);
     else shiftedHeads.delete(head);
-    group.maxX = Math.max(group.maxX, head.x + head.width);
+    group.maxX = Math.max(group.maxX, headLeft(head) + head.width);
   }
 }
 
-function separateVoices({ upGroup, downGroup }: SharedHeads, marked: ReadonlySet<model.Note>): void {
+function separateVoices({ upGroup, downGroup }: SharedHeads, shareRoom: (a: Head, b: Head) => boolean): void {
   if (!upGroup || !downGroup) return;
   const [left, right] =
     upGroup.multiVoiceShiftX <= downGroup.multiVoiceShiftX ? [upGroup, downGroup] : [downGroup, upGroup];
   const leftHeads = groupHeads(left);
   const rightHeads = groupHeads(right);
+  // Native chord layout aligns each direction by its correct-side head anchor.
+  const leftAnchor = left.correctNotesMinX + left.correctNotesWidth / 2;
+  const rightAnchor = right.correctNotesMinX + right.correctNotesWidth / 2;
   // Use one side for the whole stem group, so clearing one tone cannot move another mark inside its head.
   for (const a of leftHeads) {
     for (const b of rightHeads) {
-      if (shareHeadRoom(a, b, marked)) {
-        right.multiVoiceShiftX = Math.max(right.multiVoiceShiftX, a.x + left.multiVoiceShiftX + a.width - b.x + 2);
+      if (shareRoom(a, b)) {
+        const leftEnd = headLeft(a) - leftAnchor + left.multiVoiceShiftX + a.width;
+        right.multiVoiceShiftX = Math.max(right.multiVoiceShiftX, leftEnd - (headLeft(b) - rightAnchor) + 2);
       }
     }
   }
-}
-
-function shareHeadRoom(a: Head, b: Head, marked: ReadonlySet<model.Note>): boolean {
-  return (
-    Math.abs(a.steps - b.steps) <= 1 &&
-    ((a.note !== null && marked.has(a.note)) || (b.note !== null && marked.has(b.note)))
-  );
 }
 
 interface GhostGap {

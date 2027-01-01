@@ -494,6 +494,534 @@ const NATURAL = "\uE261";
 const SHARP = "\uE262";
 const isAccidental = ({ text }: { text: string }) => /^[\uE260-\uE264]$/.test(text);
 
+function sameLineScore(reverse: boolean, unison = false): ScoreWindow {
+  const natural = [notes("natural-event", "0", quarter, fretted("natural", "F5", 1, 1)), space("1", quarter)];
+  const other = [
+    notes("other-event", "0", quarter, fretted("other", unison ? "F5" : "F#5", 2, unison ? 6 : 7)),
+    space("1", quarter),
+  ];
+  return scoreWindow(GUITAR, [
+    { name: "guitar", clef: "trebleOctaveDown", key: 1, bars: [reverse ? [other, natural] : [natural, other]] },
+  ]);
+}
+
+type PaintedInk = Awaited<ReturnType<typeof photographInk>>;
+
+function sameLineHeads(painted: PaintedInk) {
+  const heads = painted.filter(({ text }) => text === "\uE0A4").sort((a, b) => a.box.x - b.box.x);
+  expect(heads).toHaveLength(2);
+  const [left, right] = heads;
+  if (!left || !right) throw new Error("Missing same-line notehead ink.");
+  expect(left.box.y).toBeCloseTo(right.box.y);
+  return [left, right] as const;
+}
+
+function expectSeparatedHeads(painted: PaintedInk) {
+  const [left, right] = sameLineHeads(painted);
+  expect(right.box.x - left.box.x - left.box.width, "space between the two painted heads").toBeGreaterThan(0);
+  return [left, right] as const;
+}
+
+test.each([false, true])("paints two distinct same-line spellings (reversed %s)", async (reverse) => {
+  const score = sameLineScore(reverse);
+  for (const [width, scale] of [
+    [800, 1],
+    [245, 0.75],
+  ] as const) {
+    const layout = await show(score, width, scale);
+    await page.setViewportSize({ width: Math.ceil(layout.width), height: Math.ceil(layout.height) });
+    const painted = await photographInk(scale, 127, true);
+    const [left, right] = expectSeparatedHeads(painted);
+    expectInkInBoxes(
+      score,
+      layout,
+      painted.filter((ink) => !isAccidental(ink)),
+      scale,
+      true,
+    );
+    const headIds = [left, right].map(
+      ({ box }) => noteAt(layout.geometry, box.x + box.width / 2, box.y + box.height / 2)?.note,
+    );
+    expect([...headIds].sort()).toEqual(["natural", "other"]);
+    const [key, first, second] = painted.filter(isAccidental).sort((a, b) => a.box.x - b.box.x);
+    expect(painted.filter(isAccidental)).toHaveLength(3);
+    expect(key?.text).toBe(SHARP);
+    if (!first || !second) throw new Error("Missing same-line accidental ink.");
+    expect([first.text, second.text]).toEqual(headIds.map((id) => (id === "natural" ? NATURAL : SHARP)));
+    expect(first.box.x + first.box.width).toBeLessThan(second.box.x);
+    expect(second.box.x + second.box.width).toBeLessThan(left.box.x);
+  }
+});
+
+function chromaticChord(shape: "chord" | "flat chord" | "third voice", reverse: boolean): ScoreWindow {
+  const voice = (id: string, ...tones: NoteView[]) => [
+    notes(`${id}-event`, "0", quarter, ...tones),
+    ...blank().slice(1),
+  ];
+  const f = voice("natural", fretted("natural", "F5", 1, 1));
+  const sharp = fretted("other", "F#5", 2, 7);
+  const extra = shape === "chord" ? fretted("extra", "E5", 3, 9) : fretted("extra", "Eb5", 3, 8);
+  const chord = voice("other", sharp, extra);
+  const middle = voice("other", sharp);
+  const third = voice("extra", fretted("extra", "G#5", 3, 13));
+  const parts =
+    shape === "third voice" ? (reverse ? [f, middle, third] : [third, middle, f]) : reverse ? [chord, f] : [f, chord];
+  return scoreWindow(GUITAR, [{ name: "guitar", clef: "trebleOctaveDown", key: 1, bars: [parts] }]);
+}
+
+/** Reads the native active stem and any junction the adapter adds for a displaced head. */
+async function activeStemInk(): Promise<Box[]> {
+  return page.locator("#host svg rect").evaluateAll((rects) =>
+    rects.flatMap((rect) => {
+      if (getComputedStyle(rect).fill !== "rgb(0, 0, 0)") return [];
+      const { x, y, width, height } = rect.getBoundingClientRect();
+      return [{ x, y, width, height }];
+    }),
+  );
+}
+
+function expectStemConnection(head: Box, ink: readonly Box[], scale: number, note: string) {
+  const reach = 0.6 * scale;
+  const touches = (a: Box, b: Box) =>
+    meets({ x: a.x - reach, y: a.y - reach, width: a.width + 2 * reach, height: a.height + 2 * reach }, b);
+  const stems = ink.filter(({ width, height }) => width > 0 && width < 2 * scale && height > 10 * scale);
+  expect(
+    stems.some(
+      (stem) =>
+        touches(stem, head) ||
+        ink.some((join) => Math.abs(join.height - stem.width) < 0.1 && touches(stem, join) && touches(join, head)),
+    ),
+    `active stem joins ${note}`,
+  ).toBe(true);
+}
+
+const chromaticSizes = [
+  [800, 1],
+  [245, 0.75],
+] as const;
+
+describe.each(["chord", "flat chord", "third voice"] as const)("same-line %s", (shape) => {
+  test.each(
+    chromaticSizes.flatMap(
+      ([width, scale]) =>
+        [
+          [width, scale, false],
+          [width, scale, true],
+        ] as const,
+    ),
+  )("clears every sign and the altered heads at %i px, scale %s, reversed %s", async (width, scale, reverse) => {
+    const score = chromaticChord(shape, reverse);
+    const neutral = await show(score, width, scale);
+    await page.setViewportSize({ width: Math.ceil(neutral.width), height: Math.ceil(neutral.height) });
+    const voices = score.parts[0]?.staves[0]?.bars[0]?.voices ?? [];
+    for (const voice of [undefined, ...voices.map(({ voice }) => voice)]) {
+      const layout = voice === undefined ? neutral : await show(score, width, scale, { staff: "guitar", voice });
+      const stems = voice === undefined ? [] : await activeStemInk();
+      const painted = await photographInk(scale, voice === undefined ? 127 : 220, true);
+      expect(layout.geometry).toEqual(neutral.geometry);
+      const line = layout.geometry.lines.find(({ view }) => view === "staff");
+      if (!line) throw new Error("Missing the staff.");
+      // F5 is on the top line, E5 below it and G sharp 5 above it.
+      const atF = ({ box }: { box: Box }) => Math.abs(box.y + box.height / 2 - line.top) < line.gap / 4;
+      const heads = painted.filter(({ text }) => text === "\uE0A4");
+      const signs = painted.filter(isAccidental).sort((a, b) => a.box.x - b.box.x);
+      const [key, ...local] = signs;
+      expect(key?.text).toBe(SHARP);
+      expect(local).toHaveLength(shape === "chord" ? 2 : 3);
+      const [left, right] = expectSeparatedHeads(heads.filter(atF));
+      const hits = [left, right].map(
+        ({ box }) => noteAt(layout.geometry, box.x + box.width / 2, box.y + box.height / 2)?.note,
+      );
+      expect([...hits].sort()).toEqual(["natural", "other"]);
+      const fSigns = local.filter((sign) => sign.text !== "\uE260" && atF(sign));
+      const neighbors = local.filter((sign) => !fSigns.includes(sign));
+      expect(neighbors.map(({ text }) => text)).toEqual(
+        shape === "flat chord" ? ["\uE260"] : shape === "third voice" ? [SHARP] : [],
+      );
+      expect(
+        fSigns.map(({ text }) => text),
+        "F signs follow their own heads",
+      ).toEqual(hits.map((id) => (id === "natural" ? NATURAL : SHARP)));
+      for (const [index, sign] of signs.entries()) {
+        expect(
+          signs.slice(index + 1).filter((other) => meets(other.box, sign.box)),
+          "accidental ink must not overlap",
+        ).toEqual([]);
+        expect(
+          heads.filter((head) => meets(head.box, sign.box)),
+          "accidental must clear every head",
+        ).toEqual([]);
+      }
+      expectInkInBoxes(
+        score,
+        layout,
+        painted.filter((ink) => !isAccidental(ink)),
+        scale,
+        true,
+      );
+      const identities = voices.flatMap(({ cells }) =>
+        cells.flatMap((cell) =>
+          cell.kind === "notes" ? cell.notes.map(({ note }) => [note, cell.event] as const) : [],
+        ),
+      );
+      for (const [note, event] of identities) {
+        expect(
+          layout.geometry.notes
+            .filter((hit) => hit.note === note)
+            .map((hit) => [hit.event, hit.view])
+            .sort(),
+        ).toEqual([
+          [event, "staff"],
+          [event, "tab"],
+        ]);
+      }
+      if (voice === undefined) continue;
+      const activeNames = new Set(
+        voices
+          .find((lane) => lane.voice === voice)
+          ?.cells.flatMap((cell) => (cell.kind === "notes" ? cell.notes.map(({ note }) => note) : [])),
+      );
+      const owners = [...hits, "extra"];
+      const ownedSigns = [...fSigns, ...neighbors];
+      for (const [index, glyph] of ownedSigns.entries()) {
+        expect(glyph.darkest < 127, `active sign for ${owners[index]}`).toBe(activeNames.has(owners[index] ?? ""));
+      }
+      for (const glyph of heads) {
+        const { box } = glyph;
+        const hit = noteAt(layout.geometry, box.x + box.width / 2, box.y + box.height / 2);
+        const active = activeNames.has(hit?.note ?? "");
+        expect(glyph.darkest < 127, `active head for ${hit?.note}`).toBe(active);
+        if (active && hit) expectStemConnection(box, stems, scale, hit.note);
+      }
+    }
+  });
+});
+
+describe.each([
+  ["F-flat", "Fb5", "\uE260", 9],
+  ["F-double-sharp", "F##5", "\uE263", 12],
+] as const)("same-height %s chord prefix", (_name, written, accidental, fret) => {
+  const tones = [
+    { id: "natural", event: "natural-event", sign: NATURAL, fret: 1 },
+    { id: "sharp", event: "chord-event", sign: SHARP, fret: 7 },
+    { id: "companion", event: "chord-event", sign: accidental, fret },
+  ];
+  const natural = [notes("natural-event", "0", quarter, fretted("natural", "F5", 1, 1)), ...blank().slice(1)];
+  const chord = [
+    notes("chord-event", "0", quarter, fretted("sharp", "F#5", 2, 7), fretted("companion", written, 3, fret)),
+    ...blank().slice(1),
+  ];
+  test.each(
+    chromaticSizes.flatMap(
+      ([width, scale]) =>
+        [
+          [width, scale, false],
+          [width, scale, true],
+        ] as const,
+    ),
+  )("paints the signs in head order at %i px, scale %s, reversed %s", async (width, scale, reverse) => {
+    const score = scoreWindow(GUITAR, [
+      {
+        name: "guitar",
+        clef: "trebleOctaveDown",
+        key: 1,
+        bars: [reverse ? [natural, chord] : [chord, natural]],
+      },
+    ]);
+    const neutral = await show(score, width, scale);
+    await page.setViewportSize({ width: Math.ceil(neutral.width), height: Math.ceil(neutral.height) });
+    for (const voice of [undefined, 1, 2]) {
+      const layout = voice === undefined ? neutral : await show(score, width, scale, { staff: "guitar", voice });
+      const stems = voice === undefined ? [] : await activeStemInk();
+      const painted = await photographInk(scale, voice === undefined ? 127 : 220, true);
+      expect(layout.geometry).toEqual(neutral.geometry);
+      const heads = painted.filter(({ text }) => text === "\uE0A4").sort((a, b) => a.box.x - b.box.x);
+      expect(heads).toHaveLength(3);
+      const [key, ...local] = painted.filter(isAccidental).sort((a, b) => a.box.x - b.box.x);
+      expect(key?.text).toBe(SHARP);
+      expect(local).toHaveLength(3);
+      const owned = heads.map(({ box }) => {
+        const hit = noteAt(layout.geometry, box.x + box.width / 2, box.y + box.height / 2);
+        const tone = tones.find(({ id }) => id === hit?.note);
+        if (!tone) throw new Error("Missing the painted head's note.");
+        expect(hit).toMatchObject({ note: tone.id, event: tone.event, view: "staff" });
+        return tone;
+      });
+      expect(owned.map(({ id }) => id).sort()).toEqual(["companion", "natural", "sharp"]);
+      expect(
+        local.map(({ text }) => text),
+        "same-height signs follow their own painted heads",
+      ).toEqual(owned.map(({ sign }) => sign));
+      for (const group of [[key, ...local], heads]) {
+        for (const [index, glyph] of group.entries()) {
+          if (!glyph) throw new Error("Missing a measured glyph.");
+          expect(glyph.box.width).toBeGreaterThan(0);
+          expect(glyph.box.height).toBeGreaterThan(0);
+          const next = group[index + 1];
+          if (next) expect(glyph.box.x + glyph.box.width).toBeLessThan(next.box.x);
+        }
+      }
+      const lastSign = local.at(-1)?.box;
+      if (!lastSign) throw new Error("Missing the sign nearest the heads.");
+      expect(lastSign.x + lastSign.width, "all signs clear the leftmost head").toBeLessThan(heads[0]?.box.x ?? 0);
+      for (const head of heads) {
+        expect(local.filter((sign) => meets(sign.box, head.box))).toEqual([]);
+      }
+      expectInkInBoxes(
+        score,
+        layout,
+        painted.filter((ink) => !isAccidental(ink)),
+        scale,
+        true,
+      );
+      for (const [index, tone] of owned.entries()) {
+        const tab = painted.find(({ text }) => text === String(tone.fret));
+        if (!tab) throw new Error(`Missing the painted fret for ${tone.id}.`);
+        expect(noteAt(layout.geometry, tab.box.x + tab.box.width / 2, tab.box.y + tab.box.height / 2)).toMatchObject({
+          note: tone.id,
+          event: tone.event,
+          view: "tab",
+        });
+        if (voice === undefined) continue;
+        const head = heads[index];
+        if (!head) throw new Error(`Missing the painted head for ${tone.id}.`);
+        const active = voice === ((tone.id === "natural") === reverse ? 1 : 2);
+        expect(head.darkest < 127).toBe(active);
+        expect((local[index]?.darkest ?? 255) < 127).toBe(active);
+        if (active) expectStemConnection(head.box, stems, scale, tone.id);
+      }
+    }
+  });
+});
+
+const interleavedPitches = {
+  natural: { written: "F5", string: 1, fret: 1, sign: NATURAL },
+  sharp: { written: "F#5", string: 2, fret: 7, sign: SHARP },
+  flat: { written: "Fb5", string: 3, fret: 9, sign: "\uE260" },
+  double: { written: "F##5", string: 3, fret: 12, sign: "\uE263" },
+  flat4: { written: "Fb5", string: 4, fret: 14, sign: "\uE260" },
+  doubleFlat: { written: "Fbb5", string: 4, fret: 13, sign: "\uE264" },
+  landmark: { written: "D5", string: 5, fret: 17, sign: "" },
+  neighbor: { written: "D#5", string: 5, fret: 18, sign: SHARP },
+} as const;
+
+type InterleavedPitch = keyof typeof interleavedPitches;
+
+const interleavedCases = [
+  { name: "three voices", attacks: [["landmark"], ["sharp", "flat"], ["natural"]] },
+  { name: "three voices with voices 2 and 3 swapped", attacks: [["landmark"], ["natural"], ["sharp", "flat"]] },
+  { name: "four voices", attacks: [["landmark"], ["sharp", "flat"], ["natural"], ["doubleFlat"]] },
+  {
+    name: "four voices with voices 2 and 3 swapped",
+    attacks: [["landmark"], ["natural"], ["sharp", "flat"], ["doubleFlat"]],
+  },
+  { name: "four separate altered voices", attacks: [["natural"], ["sharp"], ["double"], ["flat4"]] },
+  { name: "nearby sign on beat two", attacks: [["neighbor"], ["sharp", "flat"], ["natural"], ["doubleFlat"]] },
+] as const satisfies readonly { readonly name: string; readonly attacks: readonly (readonly InterleavedPitch[])[] }[];
+
+describe.each(interleavedCases)("interleaved signs in $name", ({ attacks }) => {
+  test.each(chromaticSizes)("follows the onset-wide head order at %i px, scale %s", async (width, scale) => {
+    const shifted = attacks.some((chord) => chord.some((id) => id === "neighbor"));
+    const owners = attacks.flatMap((chord, voice) =>
+      chord.map((id) => ({
+        ...interleavedPitches[id],
+        id,
+        voice: voice + 1,
+        event: `voice-${voice + 1}-event`,
+      })),
+    );
+    const bars = [
+      attacks.map((chord, voice) => {
+        const cells = blank();
+        const onset = shifted ? "1" : "0";
+        const tones = chord.map((id) => {
+          const { written, string, fret } = interleavedPitches[id];
+          return fretted(id, written, string, fret);
+        });
+        cells.splice(Number(onset), 1, notes(`voice-${voice + 1}-event`, onset, quarter, ...tones));
+        return cells;
+      }),
+    ];
+    const score = scoreWindow(GUITAR, [{ name: "guitar", clef: "trebleOctaveDown", key: 1, bars }]);
+    const neutral = await show(score, width, scale);
+    await page.setViewportSize({ width: Math.ceil(neutral.width), height: Math.ceil(neutral.height) });
+    for (const voice of [undefined, ...attacks.map((_, index) => index + 1)]) {
+      const layout = voice === undefined ? neutral : await show(score, width, scale, { staff: "guitar", voice });
+      const stems = voice === undefined ? [] : await activeStemInk();
+      const painted = await photographInk(scale, voice === undefined ? 127 : 220, true);
+      expect(layout.geometry).toEqual(neutral.geometry);
+      const heads = painted.filter(({ text }) => text === "\uE0A4").sort((a, b) => a.box.x - b.box.x);
+      expect(heads).toHaveLength(owners.length);
+      const pairedHeads = heads.map((head) => {
+        const { box } = head;
+        const hit = noteAt(layout.geometry, box.x + box.width / 2, box.y + box.height / 2);
+        const owner = owners.find(({ id }) => id === hit?.note);
+        if (!owner) throw new Error("Missing the painted head's note and voice.");
+        expect(hit).toMatchObject({ note: owner.id, event: owner.event, view: "staff" });
+        return { head, owner };
+      });
+      const row = pairedHeads.filter(({ owner }) => owner.written.startsWith("F"));
+      const [key, ...local] = painted.filter(isAccidental).sort((a, b) => a.box.x - b.box.x);
+      expect(key?.text).toBe(SHARP);
+      const nearbySharp = pairedHeads.find(({ owner }) => owner.id === "neighbor");
+      const nearby =
+        nearbySharp &&
+        local.find(
+          ({ text, box }) =>
+            text === SHARP &&
+            Math.abs(box.y + box.height / 2 - nearbySharp.head.box.y - nearbySharp.head.box.height / 2) < 2 * scale,
+        );
+      if (nearbySharp) expect(nearby?.text).toBe(SHARP);
+      const fSigns = local.filter((sign) => sign !== nearby);
+      expect(
+        fSigns.map(({ text }) => text),
+        "onset-wide signs follow their own painted heads",
+      ).toEqual(row.map(({ owner }) => owner.sign));
+      for (const [index, { head }] of row.entries()) {
+        const next = row[index + 1]?.head;
+        if (next) expect(head.box.x + head.box.width).toBeLessThan(next.box.x);
+      }
+      for (const [index, sign] of local.entries()) {
+        expect(sign.box.width).toBeGreaterThan(0);
+        expect(sign.box.height).toBeGreaterThan(0);
+        expect(local.slice(index + 1).filter((other) => meets(other.box, sign.box))).toEqual([]);
+        expect(heads.filter((head) => meets(head.box, sign.box))).toEqual([]);
+      }
+      expectInkInBoxes(
+        score,
+        layout,
+        painted.filter((ink) => !isAccidental(ink)),
+        scale,
+        true,
+      );
+      for (const { head, owner } of pairedHeads) {
+        const tab = painted.find(({ text }) => text === String(owner.fret));
+        if (!tab) throw new Error(`Missing the painted fret for ${owner.id}.`);
+        expect(noteAt(layout.geometry, tab.box.x + tab.box.width / 2, tab.box.y + tab.box.height / 2)).toMatchObject({
+          note: owner.id,
+          event: owner.event,
+          view: "tab",
+        });
+        if (voice === undefined) continue;
+        const active = voice === owner.voice;
+        expect(head.darkest < 127).toBe(active);
+        if (active) expectStemConnection(head.box, stems, scale, owner.id);
+      }
+      if (voice === undefined) continue;
+      for (const [index, { owner }] of row.entries())
+        expect((fSigns[index]?.darkest ?? 255) < 127).toBe(voice === owner.voice);
+      if (nearby && nearbySharp) expect(nearby.darkest < 127).toBe(voice === nearbySharp.owner.voice);
+    }
+  });
+});
+
+test("allows equal same-line spellings to share a head", async () => {
+  const score = sameLineScore(false, true);
+  const { painted } = await paint(score, 1);
+  const [left, right] = sameLineHeads(painted);
+  expect(left.box).toEqual(right.box);
+});
+
+test("same-line ink check rejects actually coincident heads", async () => {
+  const scale = 1;
+  const score = sameLineScore(false);
+  const layout = await show(score, 800, scale);
+  await page.setViewportSize({ width: Math.ceil(layout.width), height: Math.ceil(layout.height) });
+  expectSeparatedHeads(await photographInk(scale));
+  await show(score, 800, scale);
+  await page.evaluate(() => {
+    const [first, second] = [...document.querySelectorAll("#host svg g.at text")]
+      .filter(({ textContent }) => textContent === "\uE0A4")
+      .map(({ parentElement }) => parentElement);
+    const transform = first?.getAttribute("transform");
+    if (!second || !transform) throw new Error("Missing the two rendered heads to superimpose.");
+    second.setAttribute("transform", transform);
+  });
+  const coincident = await photographInk(scale);
+  expect(() => expectSeparatedHeads(coincident)).toThrow("space between the two painted heads");
+});
+
+test.each([false, true])("same-line heads and signs keep their voice focus (reversed %s)", async (reverse) => {
+  const scale = 1;
+  const score = sameLineScore(reverse);
+  const neutral = await show(score, 800, scale);
+  await page.setViewportSize({ width: Math.ceil(neutral.width), height: Math.ceil(neutral.height) });
+  for (const voice of [1, 2]) {
+    const layout = await show(score, 800, scale, { staff: "guitar", voice });
+    expect(layout.geometry).toEqual(neutral.geometry);
+    const painted = await photographInk(scale, 220, true);
+    const heads = expectSeparatedHeads(painted);
+    const signs = painted
+      .filter(isAccidental)
+      .sort((a, b) => a.box.x - b.box.x)
+      .slice(1);
+    expect(signs).toHaveLength(2);
+    const active = (voice === 1) !== reverse ? "natural" : "other";
+    for (const [index, head] of heads.entries()) {
+      const { box } = head;
+      const hit = noteAt(layout.geometry, box.x + box.width / 2, box.y + box.height / 2);
+      if (!hit) throw new Error("A painted head has no linked identity.");
+      const sign = signs[index];
+      expect(sign?.text).toBe(hit.note === "natural" ? NATURAL : SHARP);
+      const limit = 127;
+      if (hit.note === active) {
+        expect(head.darkest).toBeLessThan(limit);
+        expect(sign?.darkest).toBeLessThan(limit);
+      } else {
+        expect(head.darkest).toBeGreaterThan(limit);
+        expect(sign?.darkest).toBeGreaterThan(limit);
+      }
+    }
+  }
+});
+
+test.each([
+  [800, "attack", 1],
+  [250, "destination", 2],
+] as const)(
+  "paints the cross-bar natural at its source and the %s px system's %s",
+  async (width, secondTone, count) => {
+    const source = { ...fretted("source", "F5", 1, 1), tieTo: "destination" };
+    const destination = { ...fretted("destination", "F5", 1, 1), tieFrom: "source" };
+    const score = guitar(
+      [...blank().slice(0, 3), notes("source-event", "3", quarter, source)],
+      [
+        notes("destination-event", "0", quarter, destination),
+        space("1", quarter),
+        notes("attack-event", "2", quarter, fretted("attack", "F5", 1, 1)),
+        space("3", quarter),
+      ],
+    );
+    const layout = await show(score, width, 1);
+    await page.setViewportSize({ width: Math.ceil(layout.width), height: Math.ceil(layout.height) });
+    const painted = await photographInk(1, 127, true);
+    expectInkInBoxes(
+      score,
+      layout,
+      painted.filter((ink) => !isAccidental(ink)),
+      1,
+      true,
+    );
+    const naturals = painted
+      .filter(({ text }) => text === NATURAL)
+      .sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
+    expect(naturals).toHaveLength(2);
+    for (const [index, id] of ["source", secondTone].entries()) {
+      const sign = naturals[index]?.box;
+      const head = layout.geometry.notes.find(({ view, note }) => view === "staff" && note === id)?.box;
+      if (!sign || !head) throw new Error(`Missing the natural or head for ${id}.`);
+      expect(head.x - sign.x - sign.width, id).toBeGreaterThan(0);
+      expect(head.x - sign.x, id).toBeLessThan(25);
+      expect(Math.abs(sign.y + sign.height / 2 - head.y - head.height / 2), id).toBeLessThan(3);
+    }
+    for (const view of ["staff", "tab"] as const) {
+      expect(await page.locator(`path[data-tie="${view}"]`).count()).toBe(count);
+    }
+    const staffSystems = new Set(layout.geometry.lines.filter(({ view }) => view === "staff").map(({ top }) => top));
+    expect(staffSystems.size).toBe(count);
+  },
+);
+
 function staggeredAccidentals(key: number, earlyVoice: number): ScoreWindow {
   const first = notes("early-event", "0", quarter, fretted("early", key ? "F5" : "F#5", 1, key ? 1 : 2));
   const third = notes("late-event", "2", quarter, fretted("late", "F5", 1, 1));

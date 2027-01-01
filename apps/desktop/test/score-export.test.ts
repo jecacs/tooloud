@@ -347,9 +347,15 @@ test("a write timeout and reordered ready check keep approval blocked until name
   expect(scoreExport).toHaveBeenCalledTimes(3);
   await editor.resolveScoreExport(basis);
   expect(scoreExport.mock.calls[3]?.[0]).toEqual({ ...identity(write), action: { do: "cancel" } });
-  held.resolve({ ...identity(write), kind: "cancelled" });
-  await Promise.resolve();
-  expect(editor.scoreExport()).toMatchObject({ phase: "failure", message: expect.stringMatching(/cancelled/) });
+  const resolved = editor.scoreExport();
+  expect(resolved).toMatchObject({ phase: "failure", message: expect.stringMatching(/cancelled/) });
+  const transport = scoreExport.mock.results[1]?.value;
+  if (!transport) throw new Error("Missing the write transport promise.");
+  const late = { ...identity(write), kind: "written", review } as const;
+  held.resolve(late);
+  await expect(transport).resolves.toEqual(late);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(editor.scoreExport()).toBe(resolved);
   expect(editor.finishScoreExport(basis)).toBe(true);
   expect(editor.documentCloseBlock()).toBeNull();
 });
